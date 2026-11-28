@@ -183,6 +183,44 @@ function restoreSettings(r){
  $("duration").scrollIntoView({behavior:"smooth",block:"center"});$("duration").focus({preventScroll:true});
  $("library-status").textContent="Musical settings restored. Choose your full duration and generate a new composition.";
 }
+// Independent read-only catalogue viewer. Never switches the active production monitor.
+let catalogueVersion=0,catalogueUrls=[];
+function closeCatalogueAudio(){
+ ++catalogueVersion;for(const u of catalogueUrls)URL.revokeObjectURL(u);catalogueUrls=[];
+ const panel=document.getElementById("catalogue-audio");if(panel)panel.remove();
+}
+async function openCatalogueAudio(slug){
+ if(!key){$("library-status").textContent="Connect first to access remote audio.";return}
+ closeCatalogueAudio();const version=catalogueVersion;
+ const panel=document.createElement("section");panel.id="catalogue-audio";panel.className="v9-result";
+ const heading=document.createElement("h3");heading.textContent=history().find(x=>x.slug===slug)?.title||"Saved music";
+ const close=document.createElement("button");close.type="button";close.textContent="Close catalogue player";close.onclick=closeCatalogueAudio;
+ const message=document.createElement("p");message.setAttribute("role","status");message.textContent="Checking saved audio…";
+ panel.append(heading,close,message);$("history").before(panel);
+ const current=()=>version===catalogueVersion&&panel.isConnected;
+ try{
+  const out=await api("/outputs?slug="+encodeURIComponent(slug));if(!current())return;
+  const files=out.files||[],names=new Set(files.map(f=>f.name));
+  const audio=files.filter(f=>/music\.(mp3|m4a|wav|flac)$/i.test(f.name)&&names.has(f.name.replace(/music\.[^.]+$/,"completed.json"))&&names.has(f.name.replace(/music\.[^.]+$/,"licences.json")));
+  if(!audio.length)throw Error("No complete remote audio found. Check your private cloud or local archive.");
+  message.textContent="Catalogue audio is independent of your active production.";
+  for(const f of audio){
+   const row=document.createElement("article");row.className="v9-result";
+   const title=document.createElement("strong");title.textContent="Variation "+(f.name.match(/variation_(\d+)/)?.[1]||"1");
+   const status=document.createElement("p");status.setAttribute("role","status");
+   const player=document.createElement("audio");player.controls=true;player.hidden=true;player.style.width="100%";
+   const query=name=>"?slug="+encodeURIComponent(slug)+"&file="+encodeURIComponent(name);
+   const action=(label,fn)=>{const b=document.createElement("button");b.type="button";b.textContent=label;b.onclick=async()=>{b.disabled=true;try{await fn()}catch(e){if(current())status.textContent=e.message}finally{b.disabled=false}};return b};
+   const download=action("Download music",async()=>{const d=await api("/download"+query(f.name));if(!current())return;const a=document.createElement("a");a.href=d.url;a.target="_blank";a.rel="noopener noreferrer";a.textContent="Open fresh audio download link";status.replaceChildren(a)});
+   const listen=action("Listen",async()=>{if(player.src){await player.play();return}if((history().find(x=>x.slug===slug)?.seconds||0)>900)throw Error("For longer music use the direct download link to play or save.");const r=await fetch(API+"/file"+query(f.name),{headers:{Authorization:"Bearer "+key}});if(!r.ok||!(r.headers.get("content-type")||"").startsWith("audio/"))throw Error("Audio unavailable (HTTP "+r.status+")");const blob=await r.blob();if(!current())return;const u=URL.createObjectURL(blob);catalogueUrls.push(u);player.src=u;player.hidden=false;await player.play()});
+   row.append(title,listen,download);
+   for(const [suffix,label] of [["licences.json","Download licence report"],["completed.json","Download quality report"]]){
+    row.append(action(label,async()=>{const name=f.name.replace(/music\.[^.]+$/,suffix);const r=await fetch(API+"/file"+query(name),{headers:{Authorization:"Bearer "+key}});if(!r.ok)throw Error("Report unavailable (HTTP "+r.status+")");const data=await r.json();if(current())saveBlob(new Blob([JSON.stringify(data,null,2)],{type:"application/json"}),slug+"-"+name.split("/").pop())}));
+   }
+   row.append(player,status);panel.append(row);
+  }
+ }catch(e){if(current())message.textContent=e.message}
+}
 function renderHistory(){
  const el=$("history");el.replaceChildren();
  const query=$("library-search").value.trim().toLowerCase(),filter=$("library-filter").value;
@@ -195,7 +233,7 @@ function renderHistory(){
   name.textContent=title||"Saved track";
   const labels={COMPLETE:"Ready",COMPLETED:"Ready",SUCCESS:"Ready",RUNNING:"Creating",QUEUED:"Queued",ERROR:"Failed",FAILED:"Failed",CANCELED:"Canceled",CANCELLED:"Canceled"};
   meta.textContent=[date?new Date(date).toLocaleString():"",seconds?"Requested: "+durationLabel(seconds):"Requested duration not recorded",format?.toUpperCase(),compute?compute+" requested":"",labels[state]||"Check status"].filter(Boolean).join(" · ");
-  info.append(name,meta);button.type="button";button.className="v9-secondary";button.textContent=["COMPLETE","COMPLETED","SUCCESS"].includes(state)?"Listen & download":"Open";button.disabled=submitting||Boolean(pendingSlug&&pendingSlug!==slug);button.onclick=()=>watch(slug);const actions=document.createElement("div");actions.className="v9-actions";
+  info.append(name,meta);button.type="button";button.className="v9-secondary";button.textContent=["COMPLETE","COMPLETED","SUCCESS"].includes(state)?"Listen & download":"Open";const ready=["COMPLETE","COMPLETED","SUCCESS"].includes(state);button.disabled=!ready&&(submitting||Boolean(pendingSlug&&pendingSlug!==slug));button.onclick=()=>ready?openCatalogueAudio(slug):watch(slug);const actions=document.createElement("div");actions.className="v9-actions";
   const star=document.createElement("button"),edit=document.createElement("button");star.type=edit.type="button";star.className=edit.className="v9-secondary";star.textContent=favorite?"★ Saved":"☆ Favourite";star.setAttribute("aria-pressed",String(Boolean(favorite)));star.onclick=()=>updateSaved(slug,{favorite:!favorite});
   edit.textContent="Edit title & notes";edit.onclick=()=>{const titleInput=document.createElement("input"),noteInput=document.createElement("textarea"),save=document.createElement("button"),cancel=document.createElement("button");titleInput.value=title||"Saved track";titleInput.maxLength=160;titleInput.setAttribute("aria-label","Production title");noteInput.value=notes||"";noteInput.maxLength=2000;noteInput.setAttribute("aria-label","Production notes");save.type=cancel.type="button";save.textContent="Save";cancel.textContent="Cancel";save.onclick=()=>updateSaved(slug,{title:titleInput.value.trim()||"Saved track",notes:noteInput.value.trim()});cancel.onclick=renderHistory;info.replaceChildren(titleInput,noteInput,save,cancel);};
   if(notes){const note=document.createElement("p");note.textContent=notes;info.append(note)}
@@ -248,7 +286,7 @@ async function connect(value,remember){
  finally{if(version===connectionVersion)$("connect").disabled=false}
 }
 $("connect").onclick=()=>connect($("access-key").value.trim(),$("remember-device").checked);
-$("disconnect").onclick=()=>{if(submitting){showProgress("Submission is still being confirmed. Disconnect after the request returns.",true);return}++connectionVersion;forgetKey();key="";clearTimeout(timer);++monitorVersion;active="";clockRunning=false;$("production-panel").hidden=true;$("credentials").hidden=false;$("connect").disabled=false;$("generate").disabled=true;$("generate").textContent="Generate Music";status("Disconnected");pendingSlug="";busy=false;$("players").replaceChildren()};
+$("disconnect").onclick=()=>{if(submitting){showProgress("Submission is still being confirmed. Disconnect after the request returns.",true);return}++connectionVersion;closeCatalogueAudio();forgetKey();key="";clearTimeout(timer);++monitorVersion;active="";clockRunning=false;$("production-panel").hidden=true;$("credentials").hidden=false;$("connect").disabled=false;$("generate").disabled=true;$("generate").textContent="Generate Music";status("Disconnected");pendingSlug="";busy=false;$("players").replaceChildren()};
 // Waveforms are measured from decoded output, never fabricated.
 // Bound decoding to short preview files to avoid large PCM allocations.
 async function previewPeaks(url){
