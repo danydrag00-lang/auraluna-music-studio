@@ -172,13 +172,38 @@ if a.engine=="fast":
     midi.write(str(out/"arrangement.mid"))
     print("FAST MIDI READY:",out/"arrangement.mid",flush=True)
     raise SystemExit(0)
-# Quiet, spacious harmonic prompt; transpose within safe piano register.
-offset=int(rng.choice([-2,0,2,5]))
+# Compose a genuinely new harmonic and melodic prompt for every section.
+# Do not transpose the same twelve-note phrase.
+key=int(rng.choice([45,47,48,50,52,53,55,57]))
+mode=int(rng.integers(0,3))
+scale=([0,2,4,5,7,9,11],[0,2,3,5,7,9,10],[0,2,4,5,7,9,10])[mode]
+progressions=[(0,3,5,0),(0,5,1,4),(0,2,3,0),(5,3,0,4),(0,1,5,3),(0,4,2,5),(3,0,5,4),(0,5,3,2)]
+roots=progressions[int(rng.integers(len(progressions)))]
 speed={"deep_sleep":1.3,"luxury_spa":1.0,"meditation":1.2,"peaceful_piano":1.1}[a.mood]
 seed=pretty_midi.PrettyMIDI()
 track=pretty_midi.Instrument(0)
-for pitch,start,dur,vel in [(50,0,3.8,48),(57,.8,2.8,44),(66,1.3,1.6,58),(69,3.1,1.8,54),(47,4.2,3.8,46),(54,5,2.8,42),(64,5.4,1.8,55),(62,7.5,2,49),(43,8.4,3.5,44),(59,9.1,2.7,43),(66,10.2,2,52),(64,12.5,2.5,47)]:
-    track.notes.append(pretty_midi.Note(int(vel),pitch+offset,start*speed,(start+dur)*speed))
+previous=key+19
+edges=np.concatenate(([0.],np.cumsum(rng.uniform(3.0,4.4,4))))
+edges*=14.6/edges[-1]
+def add_prompt(p,t,d,v):
+    end=min(14.95,t+d)
+    if end>t:track.notes.append(pretty_midi.Note(int(np.clip(v,32,65)),int(p),float(t),float(end)))
+for i,degree in enumerate(roots):
+    t=float(edges[i]);length=float(edges[i+1]-t)
+    chord=[(degree+j)%7 for j in (0,2,4,6)]
+    root_pc=(key+scale[degree])%12
+    bass=min((p for p in range(39,59) if p%12==root_pc),key=lambda p:abs(p-(key-5)))
+    add_prompt(bass,t,length*.90,rng.integers(39,48))
+    for j,d in enumerate(rng.permutation(chord[1:])[:2]):
+        pc=(key+scale[int(d)])%12
+        p=min((p for p in range(50,69) if p%12==pc),key=lambda p:abs(p-(key+8)))
+        add_prompt(p,t+length*(.08+j*.20),length*(.72-j*.12),rng.integers(36,47))
+    for slot in sorted(rng.uniform(.20,.78,int(rng.integers(1,4)))):
+        d=int(rng.choice(chord if rng.random()<.8 else range(7)))
+        pc=(key+scale[d])%12
+        options=[p for p in range(60,82) if p%12==pc]
+        previous=min(options,key=lambda p:abs(p-previous)+rng.uniform(0,6))
+        add_prompt(previous,t+length*slot,length*rng.uniform(.18,.42),rng.integers(44,61))
 seed.instruments.append(track)
 seed.write(str(out/"seed.mid"))
 started=time.monotonic()
