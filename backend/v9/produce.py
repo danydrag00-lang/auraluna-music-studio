@@ -56,7 +56,7 @@ def seed_for(*parts):return int(hashlib.sha256(":".join(map(str,(creative_seed,*
 if not job_id.isalnum():p.error("Job ID must be alphanumeric")
 job=ROOT/"jobs"/job_id; job.mkdir(parents=True,exist_ok=True)
 manifest=job/"job.json"
-config={"quality_revision":23,"mastering":a.mastering,"seed_variation":a.seed_variation,"seed":creative_seed,"aac_mode":a.aac_mode,"tuning":a.tuning,"nature_layers":a.nature_layers,"composition":a.composition,"engine":a.engine,"preset":a.preset,"seconds":a.seconds,"format":a.format,"variations":a.variations}
+config={"quality_revision":24,"mastering":a.mastering,"seed_variation":a.seed_variation,"seed":creative_seed,"aac_mode":a.aac_mode,"tuning":a.tuning,"nature_layers":a.nature_layers,"composition":a.composition,"engine":a.engine,"preset":a.preset,"seconds":a.seconds,"format":a.format,"variations":a.variations}
 if gains or a.instruments is not None or a.nature is not None:config.update(gains=gains,instruments=a.instruments,nature=a.nature)
 if manifest.exists():
     state=json.loads(manifest.read_text())
@@ -155,8 +155,7 @@ for v in range(1,a.variations+1):
             env.update(AURALUNA_SECTION=str(i),AURALUNA_SECTIONS=str(count),AURALUNA_MOTIF_SEED=str(int(hashlib.sha256((creative_seed+":"+str(musical_v)+(":"+str(i) if a.composition=="independent" else "")).encode()).hexdigest()[:16],16)),AURALUNA_COMPOSITION=a.composition)
             if a.seconds<=60 and count==1 and a.tuning=="standard":env["AURALUNA_STEMS"]="1"
             for attempt in range(3):
-                if a.engine in ("fast","studio"):
-                    env["AURALUNA_PERFORMANCE_SEED"]=str(seed_for(musical_v,i,attempt,"performance"))
+                env["AURALUNA_PERFORMANCE_SEED"]=str(seed_for(musical_v,i,attempt,"performance"))
                 try:
                     run([sys.executable,str(HERE/"compose_preview.py"),"--mood",mood,"--seconds",str(section_seconds),"--midi-only","--engine",a.engine],folder/"compose.log",env)
                     midi=max((isolated/"productions").rglob("arrangement.mid"),key=lambda p:p.stat().st_mtime)
@@ -169,7 +168,7 @@ for v in range(1,a.variations+1):
                     similarities=[melodic_similarity(fingerprint,x.get("fingerprint",{})) for k,x in state["sections"].items() if k!=key]
                     maximum=max((x for x in similarities if x is not None),default=None)
                     # Retry highly similar independent sections, but never reject legitimate recurring themes.
-                    if a.engine in ("fast","studio") and a.composition=="independent" and maximum is not None and maximum>.85 and attempt<2:
+                    if (a.engine=="aria" or a.composition=="independent") and maximum is not None and maximum>.85 and attempt<2:
                         print(f"Variation {v}: retrying similar section ({maximum:.2f})",flush=True)
                         env["AURALUNA_MOTIF_SEED"]=str(seed_for(musical_v,i,attempt+1,"motif"))
                         continue
