@@ -139,7 +139,7 @@ let key="",busy=false,timer=null,active="",attempt=0;
 const historyKey="auraluna-v9-jobs";
 function history(){try{return JSON.parse(localStorage.getItem(historyKey)||"[]").filter(x=>/^auraluna-[a-f0-9]{32}$/.test(x.slug))}catch{return []}}
 let pendingMeta=null, pendingSlug="", submitting=false;
-function lock(){busy=true;$("preview").disabled=true;$("generate").disabled=true;$("generate").textContent=submitting?"Submitting production…":"Production in progress"}
+function lock(){busy=true;$("preview").disabled=true;$("generate").disabled=true;$("generate").textContent=submitting?"Submitting production…":"Production in progress";syncStopGeneration()}
 document.addEventListener("visibilitychange",()=>{if(document.hidden)continuousObservation=false});
 let selectedEnd=0,clockRunning=false,selectedEstimate=null,continuousObservation=false,submittingSlugExpected=false;
 function durationLabel(seconds){if(!Number.isFinite(seconds)||seconds<=0)return "Not recorded";const n=Math.round(seconds);return Math.floor(n/60)+"m "+String(n%60).padStart(2,"0")+"s"}
@@ -162,7 +162,7 @@ function showRequest(meta){
 let monitorVersion=0, pollInFlight=false, selectedStarted=0, lastChecked=0, unknownChecks=0;
 const terminalStates=new Set(["COMPLETE","COMPLETED","SUCCESS","ERROR","FAILED","CANCELLED","CANCELED","CANCEL_ACKNOWLEDGED"]);
 function updateSaved(slug,patch){try{const rows=history();localStorage.setItem(historyKey,JSON.stringify(rows.map(x=>x.slug===slug?{...x,...patch}:x)))}catch{}renderHistory()}
-function showProgress(text,running=false){$("production-status").textContent=text;$("production-panel").hidden=false;$("production-progress").hidden=!running;$("check-status").disabled=pollInFlight||!active||!key;}
+function showProgress(text,running=false){$("production-status").textContent=text;$("production-panel").hidden=false;$("production-progress").hidden=!running;$("check-status").disabled=pollInFlight||!active||!key;syncStopGeneration();}
 function elapsed(){if(!selectedStarted||(!clockRunning&&!selectedEnd))return "—";const n=Math.max(0,Math.floor(((selectedEnd||Date.now())-selectedStarted)/1000));return Math.floor(n/60)+"m "+String(n%60).padStart(2,"0")+"s"}
 function updateClock(){const spent=selectedStarted?((selectedEnd||Date.now())-selectedStarted)/60000:0;$("remaining-estimate").textContent=selectedEnd?"Finished / stopped":!clockRunning||!selectedEstimate?"—":spent>=selectedEstimate.high?"Taking longer than estimated":Math.max(0,Math.floor(selectedEstimate.low-spent))+"–"+Math.max(1,Math.ceil(selectedEstimate.high-spent))+" min (approx.)";$("elapsed-time").textContent=elapsed();$("last-check").textContent=lastChecked?new Date(lastChecked).toLocaleTimeString():"—"}
 setInterval(updateClock,1000);
@@ -261,7 +261,7 @@ async function api(path,options={}){
  const d=await r.json();if(!r.ok){const e=new Error(d.error||"Backend HTTP "+r.status);e.status=r.status;throw e;}return d;
 }
 function status(s){$("cloud-status").textContent=s}
-function unlock(){if(submitting||pendingSlug){lock();return}busy=false;$("preview").disabled=!key;$("generate").disabled=!key;$("generate").textContent="Generate Music"}
+function unlock(){if(submitting||pendingSlug){lock();return}busy=false;$("preview").disabled=!key;$("generate").disabled=!key;$("generate").textContent="Generate Music";syncStopGeneration()}
 function release(slug){if(pendingSlug===slug)pendingSlug="";unlock()}
 const keyStorage="auraluna-v9-device-access";
 function forgetKey(){try{localStorage.removeItem(keyStorage)}catch{}}
@@ -653,6 +653,24 @@ async function poll(slug,version=monitorVersion){
 }
 $("check-status").onclick=()=>{if(active){attempt=0;unknownChecks=0;poll(active,monitorVersion)}};
 $("production-details").onclick=()=>{if(active)window.open("https://www.kaggle.com/code/dhanushdrag/"+active,"_blank","noopener,noreferrer")};
+var stopGeneration=document.createElement("button");
+stopGeneration.type="button";stopGeneration.className="v9-secondary";stopGeneration.textContent="Stop generation · Kaggle";stopGeneration.style.color="#c93636";stopGeneration.style.borderColor="#c93636";stopGeneration.hidden=true;
+$("production-details").after(stopGeneration);
+function syncStopGeneration(){
+ if(!stopGeneration)return;
+ const slug=pendingSlug||active;
+ const saved=history().find(x=>x.slug===slug);
+ stopGeneration.hidden=!slug||!/^auraluna-[a-f0-9]{32}$/.test(slug)||terminalStates.has(saved?.state)||!busy;
+ stopGeneration.disabled=submitting;
+}
+stopGeneration.onclick=()=>{
+ const slug=pendingSlug||active;
+ if(!/^auraluna-[a-f0-9]{32}$/.test(slug)||terminalStates.has(history().find(x=>x.slug===slug)?.state))return;
+ if(autoLongPlan)pauseLongQueue("Queue paused. Stop the active session in Kaggle before resuming.");
+ window.open("https://www.kaggle.com/code/dhanushdrag/"+slug,"_blank","noopener,noreferrer");
+ showProgress("Kaggle opened. In Active Events, select this production and choose Stop Session. Auraluna will keep checking until Kaggle confirms cancellation.",true);
+};
+
 $("v9-form").addEventListener("input",refresh);$("preset").addEventListener("change",applyPreset);
 $("v9-form").onsubmit=async e=>{e.preventDefault();if(busy||submitting||pendingSlug)return;try{const preview=e.submitter?.id==="preview";const data=buildRequest(preview);if(!key)throw Error("Connect first.");if(data.nature_layers&&!["V16-nature-mixer","V17-tuning","V18-long-nature","V19-youtube-ready","V20-aac-vbr","V21-aac-balanced","V22-seeded-acoustic","V23-preview-selection","V24-mastering","V25-studio-premium","V26-preview-extension","V27-multitrack","V28-instrument-regeneration","V29-long-join","V30-cloud-archive","V31-archive-guard","V32-smooth-join","V33-woodwind-beta"].includes(deployedVersion)&&(Object.keys(data.nature_layers).length>1||Object.values(data.nature_layers).some(v=>v!==0)))throw Error("Deploy V16 Worker to use multiple nature layers or adjust their gains.");if(data.tuning!=="standard"&&!["V17-tuning","V18-long-nature","V19-youtube-ready","V20-aac-vbr","V21-aac-balanced","V22-seeded-acoustic","V23-preview-selection","V24-mastering","V25-studio-premium","V26-preview-extension","V27-multitrack","V28-instrument-regeneration","V29-long-join","V30-cloud-archive","V31-archive-guard","V32-smooth-join","V33-woodwind-beta"].includes(deployedVersion))throw Error("Deploy V17 Worker to enable custom instrument tuning.");if(data.seconds>3600&&!["V18-long-nature","V19-youtube-ready","V20-aac-vbr","V21-aac-balanced","V22-seeded-acoustic","V23-preview-selection","V24-mastering","V25-studio-premium","V26-preview-extension","V27-multitrack","V28-instrument-regeneration","V29-long-join","V30-cloud-archive","V31-archive-guard","V32-smooth-join","V33-woodwind-beta"].includes(deployedVersion))throw Error("Deploy V18 Worker to enable extended nature duration.");if(data.format==="m4a"&&!["V19-youtube-ready","V20-aac-vbr","V21-aac-balanced","V22-seeded-acoustic","V23-preview-selection","V24-mastering","V25-studio-premium","V26-preview-extension","V27-multitrack","V28-instrument-regeneration","V29-long-join","V30-cloud-archive","V31-archive-guard","V32-smooth-join","V33-woodwind-beta"].includes(deployedVersion))throw Error("Deploy V19 Worker to enable YouTube Ready AAC.");if(data.aac_mode==="vbr"&&!["V20-aac-vbr","V21-aac-balanced","V22-seeded-acoustic","V23-preview-selection","V24-mastering","V25-studio-premium","V26-preview-extension","V27-multitrack","V28-instrument-regeneration","V29-long-join","V30-cloud-archive","V31-archive-guard","V32-smooth-join","V33-woodwind-beta"].includes(deployedVersion))throw Error("Deploy V20 Worker to enable AAC VBR.");if(data.aac_mode==="balanced"&&!["V21-aac-balanced","V22-seeded-acoustic","V23-preview-selection","V24-mastering","V25-studio-premium","V26-preview-extension","V27-multitrack","V28-instrument-regeneration","V29-long-join","V30-cloud-archive","V31-archive-guard","V32-smooth-join","V33-woodwind-beta"].includes(deployedVersion))throw Error("Deploy V21 Worker to enable balanced AAC.");if(data.seed&&!["V22-seeded-acoustic","V23-preview-selection","V24-mastering","V25-studio-premium","V26-preview-extension","V27-multitrack","V28-instrument-regeneration","V29-long-join","V30-cloud-archive","V31-archive-guard","V32-smooth-join","V33-woodwind-beta"].includes(deployedVersion))throw Error("Deploy V22 Worker to use fixed seeds.");if(data.seed_variation>1&&!["V23-preview-selection","V24-mastering","V25-studio-premium","V26-preview-extension","V27-multitrack","V28-instrument-regeneration","V29-long-join","V30-cloud-archive","V31-archive-guard","V32-smooth-join","V33-woodwind-beta"].includes(deployedVersion))throw Error("Deploy V23 Worker to select a preview variation.");if(data.mastering!=="original"&&!["V24-mastering","V25-studio-premium","V26-preview-extension","V27-multitrack","V28-instrument-regeneration","V29-long-join","V30-cloud-archive","V31-archive-guard","V32-smooth-join","V33-woodwind-beta"].includes(deployedVersion))throw Error("Deploy V24 Worker to use mastering presets.");if(data.regenerate&&!["V28-instrument-regeneration","V29-long-join","V30-cloud-archive","V31-archive-guard","V32-smooth-join","V33-woodwind-beta"].includes(deployedVersion))throw Error("Deploy V28 Worker for instrument regeneration.");if(data.extension&&!["V26-preview-extension","V27-multitrack","V28-instrument-regeneration","V29-long-join","V30-cloud-archive","V31-archive-guard","V32-smooth-join","V33-woodwind-beta"].includes(deployedVersion))throw Error("Deploy V26 Worker for lossless preview extension.");if(data.engine==="studio"&&!["V25-studio-premium","V26-preview-extension","V27-multitrack","V28-instrument-regeneration","V29-long-join","V30-cloud-archive","V31-archive-guard","V32-smooth-join","V33-woodwind-beta"].includes(deployedVersion))throw Error("Deploy V25 Worker to use Studio Premium.");if(preparedLongPart&&!preview){
  const selection=preparedLongPart;
