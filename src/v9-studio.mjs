@@ -286,7 +286,7 @@ async function connect(value,remember){
  finally{if(version===connectionVersion)$("connect").disabled=false}
 }
 $("connect").onclick=()=>connect($("access-key").value.trim(),$("remember-device").checked);
-$("disconnect").onclick=()=>{if(submitting){showProgress("Submission is still being confirmed. Disconnect after the request returns.",true);return}++connectionVersion;closeCatalogueAudio();forgetKey();key="";clearTimeout(timer);++monitorVersion;active="";clockRunning=false;$("production-panel").hidden=true;$("credentials").hidden=false;$("connect").disabled=false;$("generate").disabled=true;$("generate").textContent="Generate Music";status("Disconnected");pendingSlug="";busy=false;$("players").replaceChildren()};
+$("disconnect").onclick=()=>{if(submitting){showProgress("Submission is still being confirmed. Disconnect after the request returns.",true);return}++connectionVersion;closeCatalogueAudio();forgetKey();key="";clearTimeout(timer);++monitorVersion;active="";clockRunning=false;$("production-panel").hidden=true;$("credentials").hidden=false;$("connect").disabled=false;$("generate").disabled=true;$("generate").textContent="Generate Music";status("Disconnected");pendingSlug="";busy=false;syncStopGeneration();$("players").replaceChildren()};
 // Waveforms are measured from decoded output, never fabricated.
 // Bound decoding to short preview files to avoid large PCM allocations.
 async function previewPeaks(url){
@@ -653,22 +653,23 @@ async function poll(slug,version=monitorVersion){
 }
 $("check-status").onclick=()=>{if(active){attempt=0;unknownChecks=0;poll(active,monitorVersion)}};
 $("production-details").onclick=()=>{if(active)window.open("https://www.kaggle.com/code/dhanushdrag/"+active,"_blank","noopener,noreferrer")};
-var stopGeneration=document.createElement("button");
-stopGeneration.type="button";stopGeneration.className="v9-secondary";stopGeneration.textContent="Stop generation · Kaggle";stopGeneration.style.color="#c93636";stopGeneration.style.borderColor="#c93636";stopGeneration.hidden=true;
-$("production-details").after(stopGeneration);
 function syncStopGeneration(){
- if(!stopGeneration)return;
- const slug=pendingSlug||active;
- const saved=history().find(x=>x.slug===slug);
- stopGeneration.hidden=!slug||!/^auraluna-[a-f0-9]{32}$/.test(slug)||terminalStates.has(saved?.state)||!busy;
- stopGeneration.disabled=submitting;
+ const slug=pendingSlug;
+ const saved=slug && history().find(row=>row.slug===slug);
+ const available=Boolean(key && busy && !submitting && /^auraluna-[a-f0-9]{32}$/.test(slug)
+   && !terminalStates.has(saved?.state) && !["VERIFYING","CANCEL_REQUESTED"].includes(saved?.state));
+ $("stop-generation").disabled=!available;
+ $("stop-help").hidden=!(available && saved?.stopOpened);
+ if(available)$("stop-session-link").href="https://www.kaggle.com/code/dhanushdrag/"+slug;
 }
-stopGeneration.onclick=()=>{
- const slug=pendingSlug||active;
- if(!/^auraluna-[a-f0-9]{32}$/.test(slug)||terminalStates.has(history().find(x=>x.slug===slug)?.state))return;
- if(autoLongPlan)pauseLongQueue("Queue paused. Stop the active session in Kaggle before resuming.");
- window.open("https://www.kaggle.com/code/dhanushdrag/"+slug,"_blank","noopener,noreferrer");
- showProgress("Kaggle opened. In Active Events, select this production and choose Stop Session. Auraluna will keep checking until Kaggle confirms cancellation.",true);
+$("stop-generation").onclick=()=>{
+ syncStopGeneration();
+ if($("stop-generation").disabled)return;
+ const slug=pendingSlug;
+ if(autoLongPlan)pauseLongQueue("Queue paused while you stop this production in Kaggle.");
+ window.open($("stop-session-link").href,"_blank","noopener,noreferrer");
+ updateSaved(slug,{stopOpened:true});
+ $("stop-help").hidden=false;
 };
 
 $("v9-form").addEventListener("input",refresh);$("preset").addEventListener("change",applyPreset);
