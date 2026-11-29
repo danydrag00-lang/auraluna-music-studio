@@ -415,7 +415,11 @@ async function renderCloudArchive(){
      }catch(err){await writer?.abort().catch(()=>{});status.textContent=err.message}}}
      row.append(b)
     }
-    const remove=document.createElement("button");remove.type="button";remove.textContent="Delete cloud copy";remove.onclick=async()=>{if(!confirm("Permanently delete this cloud copy and its reports? Ensure you have downloaded a backup. Local copies and Kaggle outputs are unaffected."))return;remove.disabled=true;try{await api("/archive/delete?slug="+encodeURIComponent(e.slug)+"&file="+encodeURIComponent(e.name),{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({confirm:e.name})});await renderCloudArchive()}catch(err){status.textContent=err.message;remove.disabled=false}};row.append(remove);
+    if(e.stems){
+     const tracks=e.stems.split(",").map(stem=>({name:stem,path:"/archive/file?"+new URLSearchParams({slug:e.slug,file:e.name,kind:"stem",stem})}));
+     mountStemEditor(row,e.slug,tracks);
+    }
+    const remove=document.createElement("button");remove.type="button";remove.textContent="Delete cloud copy";remove.onclick=async()=>{if(!confirm("Permanently delete this cloud copy, its editable tracks and reports? Ensure you have downloaded a backup. Local copies and Kaggle outputs are unaffected."))return;remove.disabled=true;try{await api("/archive/delete?slug="+encodeURIComponent(e.slug)+"&file="+encodeURIComponent(e.name),{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({confirm:e.name})});await renderCloudArchive()}catch(err){status.textContent=err.message;remove.disabled=false}};row.append(remove);
     list.append(row)
    }
    cursor=page.cursor;
@@ -426,23 +430,23 @@ async function renderCloudArchive(){
 
 function mountStemEditor(row,slug,files,canRegenerate=false){
  const panel=document.createElement("details"),heading=document.createElement("summary");heading.textContent="Multitrack instrument editor (beta)";panel.append(heading);
- const note=document.createElement("p");note.className="hint";note.textContent="Dry acoustic stems before shared mastering. Nature and room effects are not included. Up to 60 seconds.";panel.append(note);
+ const note=document.createElement("p");note.className="hint";note.textContent="Mix the instrument and nature tracks before shared room effects and mastering. Up to two minutes.";panel.append(note);
  const load=document.createElement("button");load.type="button";load.textContent="Load instrument tracks";panel.append(load);
  const status=document.createElement("p");status.setAttribute("role","status");panel.append(status);
  row.append(panel);let ctx,tracks=[],sources=[],start=0,offset=0,playing=false,duration=0,raf=0,starting=false;
  const stop=()=>{if(playing){offset=Math.max(0,Math.min(duration,offset+ctx.currentTime-start));playing=false}for(const s of sources){try{s.stop();s.disconnect()}catch{}}sources=[];for(const t of tracks){t.gain?.disconnect();t.gain=null}cancelAnimationFrame(raf)};
- const observer=new MutationObserver(()=>{if(!row.isConnected){stop();ctx?.close().catch(()=>{});observer.disconnect()}});observer.observe($("players"),{childList:true,subtree:true});
+ const observer=new MutationObserver(()=>{if(!row.isConnected){stop();ctx?.close().catch(()=>{});observer.disconnect()}});observer.observe($("players"),{childList:true,subtree:true});observer.observe($("cloud-archive-list"),{childList:true,subtree:true});
  load.onclick=async()=>{
   load.disabled=true;status.textContent="Loading lossless tracks…";
   try{
    ctx=new AudioContext({sampleRate:48000});await ctx.resume();
    for(const file of files){
-    const r=await fetch(API+"/file?slug="+encodeURIComponent(slug)+"&file="+encodeURIComponent(file.name),{headers:{Authorization:"Bearer "+key}});
+    const r=await fetch(API+(file.path||"/file?slug="+encodeURIComponent(slug)+"&file="+encodeURIComponent(file.name)),{headers:{Authorization:"Bearer "+key}});
     if(!r.ok)throw Error("Track HTTP "+r.status);
-    const length=Number(r.headers.get("content-length")||0);if(length>30*1024*1024)throw Error("Track exceeds editor limit");
-    const blob=await r.blob();if(blob.size>30*1024*1024)throw Error("Track exceeds editor limit");
+    const length=Number(r.headers.get("content-length")||0);if(length>40*1024*1024)throw Error("Track exceeds editor limit");
+    const blob=await r.blob();if(blob.size>40*1024*1024)throw Error("Track exceeds editor limit");
     let b;try{b=await ctx.decodeAudioData(await blob.arrayBuffer())}catch{throw Error("This browser cannot decode the lossless FLAC stem. Try current Chrome or Edge.")}
-    if(b.duration>61||b.numberOfChannels!==2)throw Error("Invalid editor track");
+    if(b.duration>120.05||b.numberOfChannels!==2)throw Error("Invalid editor track");
     if(!row.isConnected)throw Error("Track selection changed");
     let peak=0;for(let c=0;c<b.numberOfChannels;c++)for(const x of b.getChannelData(c))peak=Math.max(peak,Math.abs(x));
     tracks.push({name:file.name.match(/stem_(.+)\.flac$/)[1],buffer:b,peak,db:0,mute:false,solo:false,gain:null});
@@ -458,7 +462,7 @@ function mountStemEditor(row,slug,files,canRegenerate=false){
    play.onclick=()=>void begin();pause.onclick=stop;reset.onclick=()=>{stop();offset=0;seek.value=0};seek.oninput=()=>{const resume=playing;stop();offset=Number(seek.value);if(resume)void begin()};
    const exportMix=document.createElement("button");exportMix.type="button";exportMix.textContent="Export edited mix · 24-bit WAV";exportMix.onclick=async()=>{exportMix.disabled=true;try{const blob=await exportStemMix(tracks,duration,ctx.sampleRate);saveBlob(blob,slug+"-edited-mix.wav");status.textContent="Edited dry mix exported at "+ctx.sampleRate+" Hz."}catch(e){status.textContent=e.message}finally{exportMix.disabled=false}};
    transport.append(play,pause,reset,exportMix);panel.append(transport,seek);
-   for(const t of tracks){const lane=document.createElement("div");lane.className="v9-track";const label=document.createElement("strong");label.textContent=t.name.replaceAll("_"," ");const vol=document.createElement("input");vol.type="range";vol.min=-30;vol.max=0;vol.step=1;vol.value=0;vol.setAttribute("aria-label",t.name+" volume");const mute=document.createElement("button"),solo=document.createElement("button");for(const b of [mute,solo]){b.type="button";b.setAttribute("aria-pressed","false")}mute.textContent="Mute";solo.textContent="Solo";vol.oninput=()=>{t.db=Number(vol.value);update()};mute.onclick=()=>{t.mute=!t.mute;mute.setAttribute("aria-pressed",String(t.mute));update()};solo.onclick=()=>{t.solo=!t.solo;solo.setAttribute("aria-pressed",String(t.solo));update()};lane.append(label,vol,mute,solo);if(canRegenerate&&!["clarinet","oboe","bassoon"].includes(t.name)){const regen=document.createElement("button");regen.type="button";regen.textContent="Regenerate";regen.onclick=()=>{if(busy||submitting||pendingSlug){status.textContent="Finish the active production first.";return}const saved=history().find(x=>x.slug===slug);if(!saved?.seconds||saved.seconds>60){status.textContent="Original duration not available.";return}stop();const settings=saved.requestSettings||{};restoreSettings({...settings,engine:"fast",instruments:[t.name],nature_layers:{},gains:{[t.name]:settings.gains?.[t.name]||0},format:"flac",variations:1,tuning:"standard",seed:"",seed_variation:1,mastering:"original"});$("duration").value=String(saved.seconds/60);regenerationSelection={slug,variation:Number(files[0].name.match(/variation_(\d+)/)?.[1]||1),instrument:t.name,seconds:saved.seconds};$("extension-status").textContent="Regenerate "+t.name+" only. Other dry stems preserved. Press Generate Music to submit.";refresh()};lane.append(regen)}panel.append(lane)}
+   for(const t of tracks){const lane=document.createElement("div");lane.className="v9-track";const label=document.createElement("strong");label.textContent=t.name.replaceAll("_"," ");const vol=document.createElement("input");vol.type="range";vol.min=-30;vol.max=0;vol.step=1;vol.value=0;vol.setAttribute("aria-label",t.name+" volume");const mute=document.createElement("button"),solo=document.createElement("button");for(const b of [mute,solo]){b.type="button";b.setAttribute("aria-pressed","false")}mute.textContent="Mute";solo.textContent="Solo";vol.oninput=()=>{t.db=Number(vol.value);update()};mute.onclick=()=>{t.mute=!t.mute;mute.setAttribute("aria-pressed",String(t.mute));update()};solo.onclick=()=>{t.solo=!t.solo;solo.setAttribute("aria-pressed",String(t.solo));update()};lane.append(label,vol,mute,solo);if(canRegenerate&&t.name in instruments&&!["clarinet","oboe","bassoon"].includes(t.name)){const regen=document.createElement("button");regen.type="button";regen.textContent="Regenerate";regen.onclick=()=>{if(busy||submitting||pendingSlug){status.textContent="Finish the active production first.";return}const saved=history().find(x=>x.slug===slug);if(!saved?.seconds||saved.seconds>60){status.textContent="Original duration not available.";return}stop();const settings=saved.requestSettings||{};restoreSettings({...settings,engine:"fast",instruments:[t.name],nature_layers:{},gains:{[t.name]:settings.gains?.[t.name]||0},format:"flac",variations:1,tuning:"standard",seed:"",seed_variation:1,mastering:"original"});$("duration").value=String(saved.seconds/60);regenerationSelection={slug,variation:Number(files[0].name.match(/variation_(\d+)/)?.[1]||1),instrument:t.name,seconds:saved.seconds};$("extension-status").textContent="Regenerate "+t.name+" only. Other dry stems preserved. Press Generate Music to submit.";refresh()};lane.append(regen)}panel.append(lane)}
    status.textContent=tracks.length+" tracks loaded. Preview and exported dry mix use matching peak-based headroom.";
    load.hidden=true;
   }catch(e){stop();await ctx?.close().catch(()=>{});tracks=[];status.textContent=e.message;load.disabled=false}
@@ -494,13 +498,16 @@ async function addFile(slug,name,files=[]){
  }
  $("players").append(row);
  const stemFiles=files.filter(f=>f.name.startsWith(name.replace(/music\.[^.]+$/,"stem_"))&&f.name.endsWith(".flac"));
- if(stemFiles.length)mountStemEditor(row,slug,stemFiles,files.some(f=>f.name===name.replace(/music\.[^.]+$/,"score.mid")));else{const hint=document.createElement("p");hint.className="hint";hint.textContent="Multitrack editor unavailable for this output. Generate one instrumental variation, 15–60 seconds, standard tuning (use Generate Music, not three-variation Preview). Nature-only tracks and cloud archive audio do not include editable stems.";row.append(hint)}
+ if(stemFiles.length)mountStemEditor(row,slug,stemFiles,files.some(f=>f.name===name.replace(/music\.[^.]+$/,"score.mid")));else{const hint=document.createElement("p");hint.className="hint";hint.textContent="Multitrack editor unavailable for this output. Use standard tuning and choose up to two minutes for Fast Acoustic, Studio Premium or nature-only productions. Aria supports editable tracks up to one minute.";row.append(hint)}
  const analyse=saved?.preview&&saved.seconds<=90?mountPreviewWaveform(row,player):null;
  let analysedURL="";
  let objectURL="",loading=null;
  const query="?slug="+encodeURIComponent(slug)+"&file="+encodeURIComponent(name);
  const cloud=document.createElement("button");cloud.type="button";cloud.className="v9-secondary";cloud.textContent="Save to private cloud";row.append(cloud);
- cloud.onclick=async()=>{if(!["V31-archive-guard","V32-smooth-join","V33-woodwind-beta"].includes(deployedVersion)){message.textContent="Deploy V31 and configure the private R2 archive first (includes storage safeguard).";return}if(!confirm("Save this audio and its licence and quality reports to private cloud storage? Storage charges may apply."))return;cloud.disabled=true;try{const result=await api("/archive/save"+query,{method:"POST"});message.textContent=result.alreadySaved?"Already archived.":"Saved to private cloud. Original encoded audio retained.";await renderCloudArchive()}catch(e){message.textContent=e.message}finally{cloud.disabled=false}};
+ cloud.onclick=async()=>{if(!["V31-archive-guard","V32-smooth-join","V33-woodwind-beta"].includes(deployedVersion)){message.textContent="Deploy V31 and configure the private R2 archive first (includes storage safeguard).";return}if(!confirm("Save this audio, its available editable tracks and its licence and quality reports to private cloud storage? Storage charges may apply."))return;cloud.disabled=true;try{const result=await api("/archive/save"+query,{method:"POST"});if(stemFiles.length){
+  try{const result=await api("/archive/stems"+query,{method:"POST"});message.textContent="Saved audio, reports and "+result.stems.split(",").length+" editable tracks to private cloud."}
+  catch(e){message.textContent="Audio and reports archived. Editable tracks could not be saved: "+e.message+" · Retry Save to private cloud."}
+ }else message.textContent=result.alreadySaved?"Already archived.":"Saved audio and reports to private cloud.";await renderCloudArchive()}catch(e){message.textContent=e.message}finally{cloud.disabled=false}};
  const archive=document.createElement("button");archive.type="button";archive.className="v9-secondary";archive.textContent="Save audio locally";row.append(archive);
  archive.onclick=async()=>{archive.disabled=true;try{if((saved?.seconds||0)>3600)throw Error("Download extended audio directly instead.");const u=await getAudio();const blob=await (await fetch(u)).blob();if(blob.size>250*1024*1024)throw Error("Local archive limit is 250 MiB per track; download instead.");await archiveOp("readwrite",s=>s.put({id:slug+"/"+name,name:name.split("/").pop(),blob,savedAt:Date.now()}));message.textContent="Saved in this browser. Download a backup for permanent retention.";await renderArchive()}catch(e){message.textContent="Local save failed: "+e.message}finally{archive.disabled=false}};
  async function getAudio(){

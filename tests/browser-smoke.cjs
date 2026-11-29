@@ -27,7 +27,8 @@ function fixtureWav(seconds=60,channels=1){
   const slug='auraluna-'+'a'.repeat(32),wave=fixtureWav();
   const files=[1,2,3].flatMap(v=>['music.wav','completed.json','licences.json'].map(name=>({name:'results/variation_'+v+'_'+name})));
   files.push({name:'results/variation_1_stem_felt_piano.flac'},{name:'results/variation_1_stem_harp.flac'});
-  const stereo=fixtureWav(60,2);
+  const stereo=fixtureWav(60,2),archived=fixtureWav(120,2);
+  const archivedReads=[];
   await page.route('https://auraluna-api.dhanushmanoharan1996.workers.dev/**',async route=>{
    const req=route.request(),u=new URL(req.url());
    const headers={'access-control-allow-origin':'*','access-control-allow-headers':'authorization, content-type','access-control-allow-methods':'GET, POST, OPTIONS'};
@@ -36,6 +37,12 @@ function fixtureWav(seconds=60,channels=1){
    if(u.pathname==='/health')return json({version:'V29-long-join',configured:true,cpuRouting:true});
    assert.equal(req.headers().authorization,'Bearer smoke-test-only');
    if(u.pathname==='/test-kaggle')return json({ok:true});
+   if(u.pathname==='/archive/usage')return json({bytes:5000,limit:9e9,warning:8e9,remaining:9e9-5000});
+   if(u.pathname==='/archive/list')return json({entries:[{slug,name:'results/variation_1_music.wav',size:5000,stems:'stem_harp.flac,stem_nature_rain.flac'}]});
+   if(u.pathname==='/archive/file'&&u.searchParams.get('kind')==='stem'){
+    archivedReads.push(u.searchParams.get('stem'));
+    return route.fulfill({status:200,headers,contentType:'audio/wav',body:archived});
+   }
    if(u.pathname==='/generate'){requests.push(req.postDataJSON());return json({slug,compute:'CPU',seed:'SmokeSeed',seedVariation:1,composition:'thematic',aacMode:'premium',tuning:'standard'});}
    if(u.pathname==='/status')return json({status:'COMPLETE'});
    if(u.pathname==='/outputs')return json({files});
@@ -67,6 +74,14 @@ function fixtureWav(seconds=60,channels=1){
   stage='multitrack editor';await page.getByText('Multitrack instrument editor (beta)',{exact:true}).first().click();await page.getByRole('button',{name:'Load instrument tracks'}).first().click();await page.getByText('2 tracks loaded. Preview and exported dry mix use matching peak-based headroom.',{exact:true}).waitFor();await page.getByRole('button',{name:'Play mix',exact:true}).first().click();await page.getByRole('button',{name:'Mute',exact:true}).first().click();assert.equal(await page.getByRole('button',{name:'Mute',exact:true}).first().getAttribute('aria-pressed'),'true');await page.getByRole('button',{name:'Pause',exact:true}).first().click();const [download]=await Promise.all([page.waitForEvent('download'),page.getByRole('button',{name:'Export edited mix · 24-bit WAV',exact:true}).first().click()]);assert.match(download.suggestedFilename(),/edited-mix\.wav$/);await page.getByRole('button',{name:'Restart',exact:true}).first().click();
   stage='archive preview';await page.getByRole('button',{name:'Save audio locally',exact:true}).first().click();
   await page.waitForFunction(()=>document.querySelector('#archive-list').textContent.includes('variation_1_music.wav'));
+  stage='reopen two-minute cloud stems';
+  await page.locator('#cloud-archive-refresh').evaluate(b=>b.click());
+  const cloud=page.locator('#cloud-archive-list');
+  await cloud.locator('summary').evaluate(s=>s.click());
+  await cloud.getByRole('button',{name:'Load instrument tracks',includeHidden:true}).evaluate(b=>b.click());
+  await page.waitForFunction(()=>document.querySelector('#cloud-archive-list [aria-label="nature_rain volume"]'));
+  assert.deepEqual(archivedReads,['stem_harp.flac','stem_nature_rain.flac']);
+  assert.equal(Number(await cloud.locator('[aria-label="Timeline position"]').getAttribute('max')),120);
   assert.equal(errors.length,0,errors.join('; '));
   console.log('Cloud studio smoke test passed with mocked API and deterministic WAV fixture',metrics);
  }catch(e){console.error('FAILED STAGE:',stage);if(page){try{console.error('STUDIO STATE:',await page.evaluate(()=>Object.fromEntries(['cloud-status','production-status','generate','preview','archive-list','archive-status'].map(id=>{const x=document.getElementById(id);return [id,x?{text:x.textContent,disabled:x.disabled,hidden:x.hidden}:null]}))))}catch{}}throw e;}finally{await browser?.close();server.close();}

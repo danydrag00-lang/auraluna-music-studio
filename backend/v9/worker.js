@@ -4,6 +4,7 @@ const BASE="https://raw.githubusercontent.com/danydrag00-lang/auraluna-music-stu
 const presets=["luxury_spa","deep_sleep","meditation","study_focus","emotional_relaxation","peaceful_piano","yoga_zen","indian_meditation","rain_sleep","ocean_sleep","forest_relaxation","river_relaxation"];
 const instruments=["felt_piano","grand_piano","flute","cello","harp","handpan","bansuri","singing_bowls","clarinet","oboe","bassoon"];
 const nature=["none","rain","river","ocean","forest"];
+const stemNames=[...instruments,...nature.slice(1).map(name=>"nature_"+name)].map(name=>"stem_"+name+".flac");
 function validate(r){
  if(!r||typeof r!=="object"||Array.isArray(r))throw Error("Invalid request");
  const out={job:crypto.randomUUID().replaceAll("-",""),seconds:r.seconds??120,variations:r.variations??1,format:r.format??"mp3",prompt:r.prompt??"",engine:r.engine??"aria",composition:r.composition??"independent",tuning:r.tuning??"standard",aac_mode:r.aac_mode??"premium",seed:r.seed??"",seed_variation:r.seed_variation??1,mastering:r.mastering??"original"};
@@ -196,16 +197,55 @@ export default {async fetch(req,env){
     await bucket.put(manifestKey,JSON.stringify(meta),{customMetadata:meta,httpMetadata:{contentType:"application/json"}});
     return reply({saved:true,...meta});
    });
+   if(url.pathname==="/archive/stems" && req.method==="POST")return await withArchiveLock(async()=>{
+    const manifest=await bucket.head(manifestKey);
+    if(!manifest)return reply({error:"Save the audio archive first."},409);
+    const meta=manifest.customMetadata;
+    if(meta.stems)return reply({stems:meta.stems});
+    const output=await call("ListKernelSessionOutput",{userName:env.KAGGLE_USERNAME,kernelSlug:slug,pageSize:100});
+    const start="results/variation_"+match[1]+"_";
+    const files=(output.files||[]).filter(f=>f.fileName?.startsWith(start) && stemNames.includes(f.fileName.slice(start.length)));
+    const report=await (await bucket.get(base+"completed.json")).json();
+    const expected=report.quality?.stems?.available || (report.regeneration && [report.regeneration.instrument,...report.regeneration.preserved_stems].map(n=>"stem_"+n+".flac"));
+    if(!files.length || expected?.some(n=>!files.some(f=>f.fileName===start+n)))return reply({error:"Editable tracks are missing from Kaggle."},409);
+    let remaining=(await usage()).remaining;
+    const written=[];
+    try{
+     for(const file of files){
+      const stem=file.fileName.slice(start.length),response=await fetchOutput(trustedOutput(file.url));
+      const size=Number(response.headers.get("content-length"));
+      if(!Number.isSafeInteger(size)||size<=0||size>40*1024**2||size+4096>remaining){
+       await response.body?.cancel();throw Error("Track exceeds available archive space or size limit");
+      }
+      remaining-=size;
+      const stream=new FixedLengthStream(size);
+      written.push(stem);
+      await Promise.all([bucket.put(base+stem,stream.readable,{httpMetadata:{contentType:"audio/flac"}}),response.body.pipeTo(stream.writable)]);
+      if((await bucket.head(base+stem))?.size!==size)throw Error("Archived track size mismatch");
+     }
+     const updated={...meta,stems:written.join(",")};
+     await bucket.put(manifestKey,JSON.stringify(updated),{customMetadata:updated,httpMetadata:{contentType:"application/json"}});
+     return reply({stems:updated.stems});
+    }catch(e){if(written.length)await bucket.delete(written.map(n=>base+n));throw e}
+   });
    if(url.pathname==="/archive/delete"&&req.method==="POST")return withArchiveLock(async()=>{
     const body=await req.json();if(body?.confirm!==name)return reply({error:"Explicit matching file confirmation required"},400);
     // Remove manifest first so no incomplete entry is presented as available.
     await bucket.delete(manifestKey);
-    await bucket.delete([base+"audio."+match[2],base+"completed.json",base+"licences.json"]);
+    await bucket.delete([base+"audio."+match[2],base+"completed.json",base+"licences.json",...stemNames.map(n=>base+n)]);
     return reply({deleted:true,...await usage()});
    });
    if(url.pathname==="/archive/file"&&req.method==="GET"){
-    if(!await bucket.head(manifestKey))return reply({error:"Archive entry not found"},404);
+    const manifest=await bucket.head(manifestKey);
+    if(!manifest)return reply({error:"Archive entry not found"},404);
     const kind=url.searchParams.get("kind")||"audio";
+    if(kind==="stem"){
+     const stem=url.searchParams.get("stem");
+     if(!stemNames.includes(stem)||!manifest.customMetadata?.stems?.split(",").includes(stem))return reply({error:"Archived track unavailable"},404);
+     const track=await bucket.get(base+stem);
+     if(!track)return reply({error:"Archived track missing"},404);
+     return new Response(track.body,{headers:{...headers,"Content-Type":"audio/flac","Content-Length":String(track.size)}});
+    }
     if(!["audio","completed","licences"].includes(kind))return reply({error:"Invalid archive file kind"},400);
     const filename=kind==="audio"?"audio."+match[2]:kind+".json";
     const obj=await bucket.get(base+filename);
@@ -224,13 +264,13 @@ export default {async fetch(req,env){
   }
   if(url.pathname==="/outputs"&&req.method==="GET"){
     const result=await call("ListKernelSessionOutput",{...query,pageSize:100});
-    const files=(result.files||[]).filter(f=>/^results\/variation_[1-3]_(music\.(mp3|m4a|wav|flac)|licences\.json|completed\.json|score\.mid|stem_(felt_piano|grand_piano|flute|cello|harp|handpan|bansuri|singing_bowls|clarinet|oboe|bassoon)\.flac)$/.test(f.fileName||""));
+    const files=(result.files||[]).filter(f=>/^results\/variation_[1-3]_(music\.(mp3|m4a|wav|flac)|licences\.json|completed\.json|score\.mid|stem_(felt_piano|grand_piano|flute|cello|harp|handpan|bansuri|singing_bowls|clarinet|oboe|bassoon|nature_(rain|river|ocean|forest))\.flac)$/.test(f.fileName||""));
     // Return names only; signed output URLs must be requested separately.
     return reply({files:files.map(f=>({name:f.fileName}))});
   }
   if(["/download","/file"].includes(url.pathname)&&req.method==="GET"){
     const name=url.searchParams.get("file")||"";
-    if(!/^results\/variation_[1-3]_(music\.(mp3|m4a|wav|flac)|licences\.json|completed\.json|score\.mid|stem_(felt_piano|grand_piano|flute|cello|harp|handpan|bansuri|singing_bowls|clarinet|oboe|bassoon)\.flac)$/.test(name))return reply({error:"Invalid output file"},400);
+    if(!/^results\/variation_[1-3]_(music\.(mp3|m4a|wav|flac)|licences\.json|completed\.json|score\.mid|stem_(felt_piano|grand_piano|flute|cello|harp|handpan|bansuri|singing_bowls|clarinet|oboe|bassoon|nature_(rain|river|ocean|forest))\.flac)$/.test(name))return reply({error:"Invalid output file"},400);
     const result=await call("ListKernelSessionOutput",{...query,pageSize:100});
     const file=(result.files||[]).find(f=>f.fileName===name);
     if(!file?.url)return reply({error:"Output not available"},404);

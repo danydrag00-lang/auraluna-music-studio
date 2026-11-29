@@ -85,6 +85,10 @@ bytes_per_second={"mp3":40000,"m4a":50000 if a.aac_mode=="vbr" else 25000 if a.a
 if a.format=="wav" and a.seconds*288000>=2**32-65536:p.error("WAV exceeds RIFF size limit; choose FLAC or MP3")
 existing=sum(x.stat().st_size for x in job.rglob("*") if x.is_file())
 required=max(0,a.variations*a.seconds*(bytes_per_second+(310000 if mood else 0))-existing)+512*1024**2
+editable=a.tuning=="standard" and a.seconds<=(120 if not mood or a.engine in ("fast","studio") else 60)
+if editable:
+    tracks=len(instruments.split(",")) if instruments else 0
+    required+=a.variations*a.seconds*SR*6*(tracks+len(layers))
 if shutil.disk_usage(job).free<required:raise RuntimeError("Insufficient estimated free disk; choose shorter duration, fewer variations or MP3")
 overlap=4*SR
 # Equal-size 15–60 second source sections; no final tiny section.
@@ -153,7 +157,7 @@ for v in range(1,a.variations+1):
             env=dict(os.environ,AURALUNA_ROOT=str(isolated),AURALUNA_TONIC=str([48,50,53,55,57][int(hashlib.sha256((creative_seed+str(musical_v)).encode()).hexdigest(),16)%5]))
             if a.engine in ("fast","studio"):env["AURALUNA_PERFORMANCE_SEED"]=str(seed_for(musical_v,i,"performance"))
             env.update(AURALUNA_SECTION=str(i),AURALUNA_SECTIONS=str(count),AURALUNA_MOTIF_SEED=str(int(hashlib.sha256((creative_seed+":"+str(musical_v)+(":"+str(i) if a.composition=="independent" else "")).encode()).hexdigest()[:16],16)),AURALUNA_COMPOSITION=a.composition)
-            if a.seconds<=60 and count==1 and a.tuning=="standard":env["AURALUNA_STEMS"]="1"
+            if editable and count==1:env["AURALUNA_STEMS"]="1"
             for attempt in range(3):
                 env["AURALUNA_PERFORMANCE_SEED"]=str(seed_for(musical_v,i,attempt,"performance"))
                 try:
@@ -214,7 +218,7 @@ for v in range(1,a.variations+1):
     temp=folder/("music.part."+a.format)
     # Stream straight to final encoder instead of retaining a full extra master.
     codec=["-b:a","320k"] if a.format=="mp3" else (["-c:a","aac","-profile:a","aac_low","-aac_coder","twoloop"]+(["-q:a","1.5"] if a.aac_mode=="vbr" else ["-b:a","192k" if a.aac_mode=="balanced" else "256k"])+["-movflags","+faststart"]) if a.format=="m4a" else ["-c:a","pcm_s24le"] if a.format=="wav" else ["-c:a","flac","-sample_fmt","s32","-bits_per_raw_sample","24"]
-    from contextlib import contextmanager
+    from contextlib import contextmanager, ExitStack
     @contextmanager
     def encoder():
         with (folder/"export.log").open("ab") as log:
@@ -262,7 +266,11 @@ for v in range(1,a.variations+1):
                     band["gain"]=new
                     band["max_applied_cut_db"]=max(band["max_applied_cut_db"],new)
             return y
-    with encoder() as writer:
+    with ExitStack() as handles, encoder() as writer:
+        nature_writers={
+            name:handles.enter_context(sf.SoundFile(folder/f"stem_nature_{name}.flac","w",samplerate=SR,channels=2,subtype="PCM_24"))
+            for name in layers if editable
+        }
         def write(x):
             global pos
             x=x[:max(0,total-pos)].copy()
@@ -270,7 +278,9 @@ for v in range(1,a.variations+1):
             ix=np.arange(pos,pos+len(x))
             for index,(name,loop) in enumerate(loops.items()):
                 modulation=(1+.035*np.sin(2*np.pi*ix/(SR*(97+index*23)))).astype(np.float32)
-                x+=loop[ix%len(loop)]*modulation[:,None]*(10**(layers[name]/20)/layer_scale)
+                contribution=loop[ix%len(loop)]*modulation[:,None]*(10**(layers[name]/20)/layer_scale)
+                if name in nature_writers:nature_writers[name].write(contribution)
+                x+=contribution
             if eq_enabled:x=adaptive_eq(x)
             fade=np.minimum(np.minimum(ix/(fade_in*SR),(total-1-ix)/(fade_out*SR)),1).clip(0,1)
             x*=fade[:,None]*(10**(master_gain/20))
@@ -295,6 +305,8 @@ for v in range(1,a.variations+1):
                 else:write(x)
         else:
             while pos<total:write(np.zeros((min(10*SR,total-pos),2),np.float32))
+    if editable and any(not valid(folder/f"stem_nature_{name}.flac",total) for name in layers):
+        raise RuntimeError("Incomplete nature track")
     if pos!=total:raise RuntimeError(f"Wrong frame count {pos} != {total}")
     normalization=None
     if a.mastering=="youtube":
@@ -440,7 +452,7 @@ for v in range(1,a.variations+1):
         if normalization["peak_constrained"]:quality["warnings"].append("Loudness target limited by peak headroom or maximum gain; dynamics preserved.")
     quality["seed_variation"]=musical_v
     quality["composition_seed"]=creative_seed if a.engine in ("fast","studio") else None
-    quality["stems"]={"available":[p.name for p in sorted(folder.glob("stem_*.flac"))],"scope":"Instrument stems before shared room effect, ensemble normalization, nature mix and final mastering; not an exact reconstruction of the mastered track."}
+    quality["stems"]={"available":[p.name for p in sorted(folder.glob("stem_*.flac"))],"scope":"Individual instrument and nature tracks before shared mastering. Nature tracks include their original layer gain and timing."}
     quality["nature_layers_db"]=layers
     quality["nature_mix_normalization"]=layer_scale
     if longest_quiet>20*SR:quality["warnings"].append("Extended quiet passage; listen to verify it is intentional.")
