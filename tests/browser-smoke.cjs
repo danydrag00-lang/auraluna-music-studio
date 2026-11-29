@@ -24,7 +24,7 @@ function fixtureWav(seconds=60,channels=1){
   page.on('console',m=>{if(m.type()==='error')console.error('BROWSER CONSOLE',m.text())});
   page.on('requestfailed',r=>console.error('REQUEST FAILED',r.url(),r.failure()?.errorText));
   page.on('pageerror',e=>{errors.push(e.message);console.error('PAGE ERROR',e.message)});
-  let jobStatus='COMPLETE';
+  let jobStatus='COMPLETE',directStop=false,stopRequests=0;
   const slug='auraluna-'+'a'.repeat(32),wave=fixtureWav();
   const files=[1,2,3].flatMap(v=>['music.wav','completed.json','licences.json'].map(name=>({name:'results/variation_'+v+'_'+name})));
   files.push({name:'results/variation_1_stem_felt_piano.flac'},{name:'results/variation_1_stem_harp.flac'});
@@ -38,7 +38,8 @@ function fixtureWav(seconds=60,channels=1){
    assert.equal(req.headers().authorization,'Bearer smoke-test-only');
    if(u.pathname==='/test-kaggle')return json({ok:true});
    if(u.pathname==='/generate'){requests.push(req.postDataJSON());return json({slug,compute:'CPU',seed:'SmokeSeed',seedVariation:1,composition:'thematic',aacMode:'premium',tuning:'standard'});}
-   if(u.pathname==='/status')return json({status:jobStatus});
+   if(u.pathname==='/stop'){assert.equal(req.method(),'POST');assert.equal(u.searchParams.get('slug'),slug);stopRequests++;return json({requested:true})}
+   if(u.pathname==='/status')return json({status:jobStatus,directStop,stopRequested:stopRequests>0});
    if(u.pathname==='/outputs')return json({files});
    if(u.pathname==='/file'&&u.searchParams.get('file')?.endsWith('.flac'))return route.fulfill({status:200,headers,contentType:'audio/wav',body:stereo});
    if(u.pathname==='/file'&&u.searchParams.get('file')?.endsWith('.wav'))return route.fulfill({status:200,headers,contentType:'audio/wav',body:wave});
@@ -81,6 +82,17 @@ function fixtureWav(seconds=60,channels=1){
   await page.locator('#generate:enabled').waitFor();
   assert.equal(await page.locator('#stop-generation').isDisabled(),true);
   assert.equal(await page.locator('#stop-help').isVisible(),false);
+  stage='direct stop';
+  directStop=true;jobStatus='QUEUED';
+  await page.click('#generate');
+  await page.getByText('Waiting for Kaggle compute…',{exact:true}).waitFor();
+  await page.click('#stop-generation');
+  await page.getByRole('button',{name:'Stopping…'}).waitFor();
+  assert.equal(stopRequests,1);
+  assert.equal(await page.locator('#generate').isDisabled(),true);
+  jobStatus='CANCELLED';
+  await page.click('#check-status');
+  await page.locator('#generate:enabled').waitFor();
   assert.equal(errors.length,0,errors.join('; '));
   console.log('Cloud studio smoke test passed with mocked API and deterministic WAV fixture',metrics);
  }catch(e){console.error('FAILED STAGE:',stage);if(page){try{console.error('STUDIO STATE:',await page.evaluate(()=>Object.fromEntries(['cloud-status','production-status','generate','preview','archive-list','archive-status'].map(id=>{const x=document.getElementById(id);return [id,x?{text:x.textContent,disabled:x.disabled,hidden:x.hidden}:null]}))))}catch{}}throw e;}finally{await browser?.close();server.close();}
