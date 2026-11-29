@@ -76,9 +76,11 @@ if a.engine=="studio":
     theme=np.random.default_rng(int(os.environ.get("AURALUNA_MOTIF_SEED","1")))
     minor=a.mood=="deep_sleep"
     scale=[0,2,3,5,7,8,10] if minor else [0,2,4,5,7,9,11]
-    progressions=[(0,5,3,0,2,3,4,0),(0,2,5,3,0,5,4,0),(0,3,5,2,3,1,4,0),(0,5,0,3,2,5,4,0)]
+    progressions=[(0,5,3,0,2,3,4,0),(0,2,5,3,0,5,4,0),(0,3,5,2,3,1,4,0),(0,5,0,3,2,5,4,0),(0,2,3,5,3,1,4,0),(0,4,5,2,0,3,1,0),(0,1,5,3,2,5,4,0),(0,3,1,5,2,0,4,0),(0,5,2,4,3,0,1,0),(0,2,0,4,5,3,4,0),(0,3,0,5,1,2,4,0),(0,4,2,5,0,1,3,0)]
     progression=progressions[int(theme.integers(len(progressions)))]
-    motif=theme.choice([0,1,2,3,4],size=5,replace=True)
+    motif=theme.integers(0,7,size=int(theme.integers(5,10)))
+    phrase_style=int(theme.integers(0,4))
+    melody_center=int(theme.choice([65,69,72,76]))
     beat=float(theme.uniform(1.55,1.95) if minor else theme.uniform(1.13,1.55))
     bars=max(2,round(a.seconds/(beat*4)))
     weights=np.array([1+.045*math.sin(i*.7)+float(rng.uniform(-.025,.025)) for i in range(bars)])
@@ -106,20 +108,31 @@ if a.engine=="studio":
         voicings=[sorted(v) for v in itertools.product(*options) if len(set(v))==3 and max(v)-min(v)<=19]
         voices=min(voicings,key=lambda v:sum(abs(x-y) for x,y in zip(v,previous))+.3*abs(sum(v)-sum(previous))) if voicings else sorted(o[0] for o in options)
         previous=voices
-        for j,pitch in enumerate(voices):
-            offset=length*(.08+j*(.11 if i%4<2 else .045))
-            note(pitch,t+offset,length*(.78-j*.06),35+5*arc+rng.uniform(-3,3))
+        ordered=voices if phrase_style!=2 else voices[::-1]
+        spacing=(.10,.18,.055,.14)[phrase_style]
+        for j,pitch in enumerate(ordered):
+            offset=length*(.08+j*spacing)
+            note(pitch,t+offset,length*(.70-j*.06),35+5*arc+rng.uniform(-3,3))
+        # Quiet answering notes: fifth or ninth, never an unrelated pitch.
+        if not minor and i%4 in (1,2) and rng.random()<.65:
+            pc_answer=pc(degree+(4 if i%2 else 8))
+            answer=min((p for p in range(52,73) if p%12==pc_answer),key=lambda p:abs(p-voices[-1]))
+            note(answer,t+length*.68,length*.26,34+3*arc)
         # Answer a melodic question in the second half of each four-bar phrase.
-        density=2 if minor else 3
+        density=int(rng.integers(1,3) if minor else rng.integers(2,5))
         if i%4==3:density=1
         if i==bars-1:density=1
-        for j,slot in enumerate([.20,.49,.73][:density]):
+        patterns=((.20,.43,.65,.82),(.12,.32,.58,.80),(.28,.48,.67,.85),(.16,.38,.60,.76))
+        for j,slot in enumerate(patterns[phrase_style][:density]):
             if j and rng.random()<(0.35 if minor else .15):continue
             motion=int(motif[(i+j)%len(motif)])
             target=chord[motion%len(chord)] if i%4!=3 else degree
+            # Diatonic passing tones resolve on the following chord tone.
+            if not minor and j==1 and density>=3 and i%4!=3 and rng.random()<.5:target=(target+1)%7
             if i==bars-1:target=0
-            candidates=[p for p in range(64,82) if p%12==pc(target)]
-            pitch=min(candidates,key=lambda p:abs(p-last)+float(rng.uniform(0,2)))
+            candidates=[p for p in range(60,85) if p%12==pc(target)]
+            center=melody_center+round(3*math.sin(i*.48))
+            pitch=min(candidates,key=lambda p:abs(p-last)+.45*abs(p-center)+float(rng.uniform(0,3)))
             last=pitch
             note(pitch,t+length*slot,length*(.27 if density>1 else .65),45+6*arc+rng.uniform(-3,3))
     midi.instruments.append(track)
@@ -135,10 +148,11 @@ if a.engine=="fast":
     thematic=os.environ.get("AURALUNA_COMPOSITION","independent")=="thematic"
     theme=np.random.default_rng(shared)
     scale=[0,2,3,5,7,8,10] if a.mood=="deep_sleep" else [0,2,4,5,7,9,11]
-    progressions=[[0,5,3,0],[0,3,1,0],[0,2,3,5],[0,3,4,0],[5,3,0,2]]
+    progressions=[[0,5,3,0],[0,3,1,0],[0,2,3,5],[0,3,4,0],[5,3,0,2],[0,4,5,3],[0,2,5,4],[0,1,3,0],[3,0,2,5],[0,5,1,4],[0,3,5,2],[0,4,2,3]]
     roots=progressions[(int(theme.integers(len(progressions)))+(section//2 if thematic else 0))%len(progressions)]
     beat=float(theme.uniform(1.05,1.28) if a.mood=="luxury_spa" else theme.uniform(1.35,1.75))
-    motif=theme.integers(0,3,size=6)
+    motif=theme.integers(0,3,size=int(theme.integers(5,10)))
+    phrase_style=int(theme.integers(0,4))
     midi=pretty_midi.PrettyMIDI()
     track=pretty_midi.Instrument(0)
     previous=key+12
@@ -159,7 +173,8 @@ if a.engine=="fast":
         note(root-12,t,phrase*.90,39+swell+rng.uniform(-3,3))
         for j,pitch in enumerate(pitches):
             note(pitch,t+b*(.15+j*(.48 if i%4<2 else .18)),phrase*(.65-.06*j),37+swell+rng.uniform(-4,4))
-        slots=[.65,1.8,2.95] if i%4!=3 else [.85,2.4]
+        slots=([.45,1.35,2.30,3.15],[.65,1.8,2.95],[.30,1.25,2.65],[.80,1.55,2.30,3.05])[phrase_style] if i%4!=3 else [.85,2.4]
+        if a.mood=="deep_sleep":slots=slots[:2]
         for j,slot in enumerate(slots):
             if j and rng.random()<( .36 if a.mood=="deep_sleep" else .19):continue
             d=degrees[int(motif[(j+i)%len(motif)])] if rng.random()<(.88 if thematic else .65) else int(rng.choice(degrees))
@@ -194,11 +209,12 @@ for i,degree in enumerate(roots):
     root_pc=(key+scale[degree])%12
     bass=min((p for p in range(39,59) if p%12==root_pc),key=lambda p:abs(p-(key-5)))
     add_prompt(bass,t,length*.90,rng.integers(39,48))
-    for j,d in enumerate(rng.permutation(chord[1:])[:2]):
+    for j,d in enumerate(rng.permutation(chord[1:])[:int(rng.integers(2,4))]):
         pc=(key+scale[int(d)])%12
         p=min((p for p in range(50,69) if p%12==pc),key=lambda p:abs(p-(key+8)))
         add_prompt(p,t+length*(.08+j*.20),length*(.72-j*.12),rng.integers(36,47))
-    for slot in sorted(rng.uniform(.20,.78,int(rng.integers(1,4)))):
+    slots=np.array([.18,.36,.56,.77,.88]); n=int(rng.integers(2,5)) if a.mood!="deep_sleep" else int(rng.integers(1,3))
+    for slot in sorted(rng.choice(slots,size=n,replace=False)+rng.uniform(-.035,.035,n)):
         d=int(rng.choice(chord if rng.random()<.8 else range(7)))
         pc=(key+scale[d])%12
         options=[p for p in range(60,82) if p%12==pc]
