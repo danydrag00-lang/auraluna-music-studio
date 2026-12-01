@@ -12,6 +12,10 @@ PRESETS={
 "emotional_relaxation":(["felt_piano","cello"],"ocean"),
 "peaceful_piano":(["felt_piano"],"none"),
 "yoga_zen":(["handpan","singing_bowls"],"forest"),
+"happy_bansuri":(["bansuri"],"none"),
+"morning_flute":(["flute"],"none"),
+"garden_flute":(["flute"],"forest"),
+"moonlit_flute":(["flute"],"river"),
 "indian_meditation":(["bansuri","singing_bowls"],"river"),
 "rain_sleep":([],"rain"),"ocean_sleep":([],"ocean"),
 "forest_relaxation":([],"forest"),"river_relaxation":([],"river")}
@@ -24,7 +28,7 @@ def normalize(r):
     t=prompt.lower()
     preset=r.get("preset")
     if not preset:
-        rules=[("indian_meditation",r"bansuri|indian|bamboo flute"),("yoga_zen",r"handpan|yoga|zen"),("deep_sleep",r"sleep|insomnia"),("study_focus",r"study|focus|concentration"),("emotional_relaxation",r"emotional|romantic"),("luxury_spa",r"spa|massage"),("meditation",r"meditat"),("peaceful_piano",r"piano")]
+        rules=[("happy_bansuri",r"(?=.*(?:happy|joyful|upbeat|cheerful))(?=.*(?:bansuri|bamboo flute))"),("moonlit_flute",r"(?=.*(?:moonlit|moonlight))(?=.*flute)"),("garden_flute",r"(?=.*garden)(?=.*flute)"),("morning_flute",r"(?=.*(?:morning|sunrise|happy|upbeat))(?=.*flute)"),("indian_meditation",r"bansuri|indian|bamboo flute"),("yoga_zen",r"handpan|yoga|zen"),("deep_sleep",r"sleep|insomnia"),("study_focus",r"study|focus|concentration"),("emotional_relaxation",r"emotional|romantic"),("luxury_spa",r"spa|massage"),("meditation",r"meditat"),("peaceful_piano",r"piano")]
         preset=next((k for k,pat in rules if re.search(pat,t)),"luxury_spa")
     if preset not in PRESETS:raise ValueError("Unknown preset")
     default,ambient=PRESETS[preset]

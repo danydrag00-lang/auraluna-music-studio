@@ -1,7 +1,7 @@
 const ORIGIN="https://danydrag00-lang.github.io";
 const API="https://api.kaggle.com/v1/kernels.KernelsApiService/";
 const BASE="https://raw.githubusercontent.com/danydrag00-lang/auraluna-music-studio/main/backend/v9/";
-const presets=["luxury_spa","deep_sleep","meditation","study_focus","emotional_relaxation","peaceful_piano","yoga_zen","indian_meditation","rain_sleep","ocean_sleep","forest_relaxation","river_relaxation"];
+const presets=["luxury_spa","deep_sleep","meditation","study_focus","emotional_relaxation","peaceful_piano","yoga_zen","happy_bansuri","morning_flute","garden_flute","moonlit_flute","indian_meditation","rain_sleep","ocean_sleep","forest_relaxation","river_relaxation"];
 const instruments=["felt_piano","grand_piano","flute","cello","harp","handpan","bansuri","singing_bowls","clarinet","oboe","bassoon"];
 const nature=["none","rain","river","ocean","forest"];
 function validate(r){
@@ -122,7 +122,7 @@ export default {async fetch(req,env){
       "from pathlib import Path",
       "engine = Path('/kaggle/temp/v9-engine')",
       "engine.mkdir(parents=True, exist_ok=True)",
-      "for name in ['bootstrap.py','compose_preview.py','arrange.py','produce.py','request.py','cloud_runner.py','stage_orchestra_expansion.py','pitch_woodwinds.py','woodwind_bank.py']:",
+      "for name in ['bootstrap.py','compose_preview.py','arrange.py','flute_songs.py','produce.py','request.py','cloud_runner.py','stage_orchestra_expansion.py','pitch_woodwinds.py','woodwind_bank.py']:",
       "    urllib.request.urlretrieve("+JSON.stringify(BASE)+" + name, engine / name)",
       "request = engine / 'job.json'",
       "request.write_text("+payload+")",
