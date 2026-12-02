@@ -1,7 +1,7 @@
 const ORIGIN="https://danydrag00-lang.github.io";
 const API="https://api.kaggle.com/v1/kernels.KernelsApiService/";
 const BASE="https://raw.githubusercontent.com/danydrag00-lang/auraluna-music-studio/main/backend/v9/";
-const presets=["luxury_spa","deep_sleep","meditation","study_focus","emotional_relaxation","peaceful_piano","yoga_zen","indian_meditation","rain_sleep","ocean_sleep","forest_relaxation","river_relaxation"];
+const presets=["luxury_spa","deep_sleep","meditation","study_focus","emotional_relaxation","peaceful_piano","yoga_zen","happy_bansuri","morning_flute","garden_flute","moonlit_flute","indian_meditation","rain_sleep","ocean_sleep","forest_relaxation","river_relaxation"];
 const instruments=["felt_piano","grand_piano","flute","cello","harp","handpan","bansuri","singing_bowls","clarinet","oboe","bassoon"];
 const nature=["none","rain","river","ocean","forest"];
 function validate(r){
@@ -82,12 +82,32 @@ export default {async fetch(req,env){
  const configured=Boolean(env.KAGGLE_USERNAME&&env.KAGGLE_API_TOKEN&&env.AURALUNA_ACCESS_KEY);
  if(url.pathname==="/"||url.pathname==="/health")return reply({service:"Auraluna",version:"V33-woodwind-beta",archiveConfigured:Boolean(env.AURALUNA_ARCHIVE),configured,datasetConfigured:Boolean(env.KAGGLE_DATASET),cpuRouting:true});
  if(!configured)return reply({error:"Credentials missing"},503);
+ const bucket=env.AURALUNA_ARCHIVE;
+ const slug=url.searchParams.get("slug")||"";
+ const validSlug=/^auraluna-[a-f0-9]{32}$/.test(slug);
+ const controlKey=jobSlug=>"auraluna/control/"+jobSlug;
+ if(url.pathname==="/stop-signal" && req.method==="GET" && validSlug && bucket){
+   const control=await (await bucket.get(controlKey(slug)))?.json();
+   if(!control || req.headers.get("Authorization")!=="Bearer "+control.token)return reply({error:"Unauthorised"},401);
+   return reply({requested:control.requested===true});
+ }
  if(req.headers.get("Authorization")!=="Bearer "+env.AURALUNA_ACCESS_KEY)return reply({error:"Unauthorised"},401);
  async function call(method,data){
    const response=await fetch(API+method,{method:"POST",redirect:"manual",headers:{Authorization:"Bearer "+env.KAGGLE_API_TOKEN,"Content-Type":"application/json",Accept:"application/json"},body:JSON.stringify(data)});
    if(!response.ok)throw Error("Kaggle "+method+" HTTP "+response.status);
    if(!(response.headers.get("content-type")||"").includes("json"))throw Error("Kaggle returned unexpected content");
    const result=await response.json();if(result.error)throw Error("Kaggle "+method+" rejected request");return result;
+ }
+ async function runner(jobSlug, command){
+   if(!bucket)return "subprocess.run("+command+",check=True)";
+   const token=crypto.randomUUID();
+   await bucket.put(controlKey(jobSlug),JSON.stringify({token,requested:false}));
+   const endpoint=url.origin+"/stop-signal?slug="+jobSlug;
+   return [
+     "supervisor=Path('/kaggle/temp/auraluna-stop-runner.py')",
+     "urllib.request.urlretrieve("+JSON.stringify(BASE+"stop_runner.py")+",supervisor)",
+     "subprocess.run([sys.executable,str(supervisor),"+JSON.stringify(endpoint)+","+JSON.stringify(token)+"]+"+command+",check=True)"
+   ].join("\n");
  }
  try{
   if(url.pathname==="/test-kaggle"&&req.method==="GET"){await call("ListKernels",{pageSize:1});return reply({connected:true})}
@@ -104,11 +124,11 @@ export default {async fetch(req,env){
       "urllib.request.urlretrieve("+JSON.stringify(BASE+"join_parts.py")+",engine)",
       "request=engine.with_name('join.json')",
       "request.write_text("+JSON.stringify(JSON.stringify({parts,format,mode,bitrate})) +")",
-      "subprocess.run([sys.executable,str(engine),str(request)],check=True)"
+      await runner(slug,"[sys.executable,str(engine),str(request)]")
     ].join("\n");
     const result=await call("SaveKernel",{slug:env.KAGGLE_USERNAME+"/"+slug,newTitle:slug.replaceAll("-"," "),text:source,language:"python",kernelType:"script",isPrivate:true,enableGpu:false,enableTpu:false,enableInternet:true,datasetDataSources:[],kernelDataSources:parts.map(p=>env.KAGGLE_USERNAME+"/"+p),competitionDataSources:[],modelDataSources:[]});
     if(!result.ref&&!result.kernelId)throw Error("Kaggle did not confirm join notebook");
-    return reply({job,slug,status:"submitted",compute:"CPU"},202);
+    return reply({job,slug,directStop:Boolean(bucket),status:"submitted",compute:"CPU"},202);
   }
   if(url.pathname==="/generate"&&req.method==="POST"){
     if(!env.KAGGLE_DATASET||!/^[-a-zA-Z0-9_]+\/[-a-zA-Z0-9_]+$/.test(env.KAGGLE_DATASET))return reply({error:"Configure KAGGLE_DATASET first"},503);
@@ -122,16 +142,16 @@ export default {async fetch(req,env){
       "from pathlib import Path",
       "engine = Path('/kaggle/temp/v9-engine')",
       "engine.mkdir(parents=True, exist_ok=True)",
-      "for name in ['bootstrap.py','compose_preview.py','arrange.py','produce.py','request.py','cloud_runner.py','stage_orchestra_expansion.py','pitch_woodwinds.py','woodwind_bank.py']:",
+      "for name in ['bootstrap.py','compose_preview.py','arrange.py','flute_songs.py','produce.py','request.py','cloud_runner.py','stage_orchestra_expansion.py','pitch_woodwinds.py','woodwind_bank.py']:",
       "    urllib.request.urlretrieve("+JSON.stringify(BASE)+" + name, engine / name)",
       "request = engine / 'job.json'",
       "request.write_text("+payload+")",
-      "subprocess.run([sys.executable, str(engine / 'cloud_runner.py'), str(request)], check=True)"
+      await runner(slug,"[sys.executable,str(engine / 'cloud_runner.py'),str(request)]")
     ].join("\n");
     // A script kernel keeps submitted source small; no credentials in notebook source.
     const result=await call("SaveKernel",{slug:env.KAGGLE_USERNAME+"/"+slug,newTitle:title,text:source,language:"python",kernelType:"script",isPrivate:true,enableGpu:needsGpu,enableTpu:false,...(needsGpu?{machineShape:"NvidiaTeslaT4"}:{}),enableInternet:true,datasetDataSources:[env.KAGGLE_DATASET],kernelDataSources:r.extension||r.regenerate?[env.KAGGLE_USERNAME+"/"+(r.extension||r.regenerate).slug]:[],competitionDataSources:[],modelDataSources:[]});
     if(!result.ref&&!result.kernelId)throw Error("Kaggle did not confirm notebook creation");
-    return reply({job:r.job,slug,version:result.versionNumber??null,status:"submitted",compute:needsGpu?"GPU":"CPU",natureLayers:r.nature_layers??null,aacMode:r.aac_mode,seed:["fast","studio"].includes(r.engine)?(r.seed||r.job):null,seedVariation:r.seed_variation,mastering:r.mastering,tuning:r.tuning,composition:["fast","studio"].includes(r.engine)&&!natureOnly?r.composition:null},202);
+    return reply({job:r.job,slug,directStop:Boolean(bucket),version:result.versionNumber??null,status:"submitted",compute:needsGpu?"GPU":"CPU",natureLayers:r.nature_layers??null,aacMode:r.aac_mode,seed:["fast","studio"].includes(r.engine)?(r.seed||r.job):null,seedVariation:r.seed_variation,mastering:r.mastering,tuning:r.tuning,composition:["fast","studio"].includes(r.engine)&&!natureOnly?r.composition:null},202);
   }
 
   if(url.pathname.startsWith("/archive")){
@@ -215,12 +235,23 @@ export default {async fetch(req,env){
    return reply({error:"Unknown archive operation"},404);
   }
 
-  const slug=url.searchParams.get("slug")||"";
-  if(!/^auraluna-[a-f0-9]{32}$/.test(slug))return reply({error:"Invalid production slug"},400);
+  if(!validSlug)return reply({error:"Invalid production slug"},400);
   const query={userName:env.KAGGLE_USERNAME,kernelSlug:slug};
+  if(url.pathname==="/stop" && req.method==="POST"){
+    const control=await (await bucket?.get(controlKey(slug)))?.json();
+    if(!control)return reply({error:"Use Stop Session in Kaggle for this production."},409);
+    if(!control.requested)await bucket.put(controlKey(slug),JSON.stringify({...control,requested:true}));
+    return reply({requested:true},202);
+  }
   if(url.pathname==="/status"&&req.method==="GET"){
     const result=await call("GetKernelSessionStatus",query);
-    return reply({status:result.status??"unknown",failureMessage:result.failureMessage??""});
+    const control=await (await bucket?.get(controlKey(slug)))?.json();
+    let status=result.status??"unknown";
+    if(control?.requested && ["COMPLETE","COMPLETED","SUCCESS"].includes(String(status).toUpperCase())){
+      const output=await call("ListKernelSessionOutput",{...query,pageSize:100});
+      if((output.files||[]).some(f=>f.fileName==="results/stopped.txt"))status="CANCELLED";
+    }
+    return reply({status,failureMessage:result.failureMessage??"",directStop:Boolean(control),stopRequested:control?.requested===true});
   }
   if(url.pathname==="/outputs"&&req.method==="GET"){
     const result=await call("ListKernelSessionOutput",{...query,pageSize:100});
