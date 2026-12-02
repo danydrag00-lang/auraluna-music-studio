@@ -87,6 +87,12 @@ for t in np.arange(0,a.seconds-1,4):
         choices=sorted({next(p for p in range(60,72) if p%12==pc) for pc in pcs})
         for j,p in enumerate(choices[:3]):
             parts["harp"].append(note(p,t+.25+j*.45,t+2.5+j*.45,rng.integers(33,43)))
+style=os.environ.get("AURALUNA_FLUTE_STYLE")
+if "flute" in parts and style in ("morning_flute","garden_flute","moonlit_flute"):
+    from flute_songs import melody
+    tonic=int(os.environ.get("AURALUNA_TONIC","50"))+12
+    parts["flute"]=[note(*event) for event in melody(style,a.seconds,tonic,rng)]
+
 @lru_cache(maxsize=48)
 def load(path):
     x,s=sf.read(path,dtype="float32",always_2d=True)
@@ -189,6 +195,8 @@ for name,ns in parts.items():
                     length=remaining
                 elif len(recording)>SR*18:
                     length=min(length,int(SR*rng.uniform(12,24)))
+                if style=="happy_bansuri":
+                    length=min(length,int(SR*rng.uniform(3.5,7.5)))
                 max_offset=len(recording)-length
                 offset=int(rng.integers(0,max_offset+1))
                 if previous_offset is not None and max_offset>SR*2 and abs(offset-previous_offset)<SR:
@@ -202,7 +210,7 @@ for name,ns in parts.items():
                 segment*=float(rng.uniform(.92,1.0))
                 x[cursor:cursor+length]+=segment
                 phrases+=1;previous_offset=offset
-                cursor+=length+int(SR*rng.uniform(1.0,2.8))
+                cursor+=length+int(SR*(rng.uniform(.35,.85) if style=="happy_bansuri" else rng.uniform(1.0,2.8)))
             report[name]=phrases
         else:
             starts=[0]
