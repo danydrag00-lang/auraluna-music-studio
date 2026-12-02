@@ -1,0 +1,40 @@
+name: Collect public-domain bansuri recordings
+on:
+  push:
+    branches: [feature/human-bansuri]
+    paths: ['.github/workflows/collect-bansuri.yml']
+permissions:
+  contents: write
+jobs:
+  collect:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - run: sudo apt-get update -qq && sudo apt-get install -y ffmpeg
+      - name: Collect both performances
+        run: |
+          python - <<'PY'
+          import datetime, hashlib, json, pathlib, subprocess, tempfile, urllib.request, wave
+          index=pathlib.Path("catalog/index.json")
+          entries=json.loads(index.read_text())
+          for filename,title in [("Sample2.ogg","Small bansuri in E"),("Bansuri_sample_E_bass.ogg","Bhairav alap — bass bansuri in E")]:
+              source="https://commons.wikimedia.org/wiki/File:"+filename
+              if any(row.get("source")==source for row in entries):continue
+              h=hashlib.md5(filename.encode()).hexdigest()
+              url=f"https://upload.wikimedia.org/wikipedia/commons/{h[0]}/{h[:2]}/{filename}"
+              with tempfile.TemporaryDirectory() as tmp:
+                  ogg=pathlib.Path(tmp)/"original.ogg";wav=ogg.with_suffix(".wav")
+                  subprocess.run(["curl","-fLsS","--retry","3","-A","AuralunaMusicStudio/1.0 (https://github.com/danydrag00-lang/auraluna-music-studio)",url,"-o",str(ogg)],check=True)
+                  subprocess.run(["ffmpeg","-v","error","-i",str(ogg),"-map","0:a:0","-c:a","pcm_s16le",str(wav)],check=True)
+                  with wave.open(str(wav)) as audio:
+                      rate=audio.getframerate();channels=audio.getnchannels();duration=audio.getnframes()/rate
+                      assert duration>10 and any(audio.readframes(audio.getnframes()))
+                  data=wav.read_bytes();digest=hashlib.sha256(data).hexdigest()
+                  path=pathlib.Path("audio")/(digest+".wav");path.write_bytes(data)
+                  entries.append(dict(id=digest,title=title,creator="Prithoo (Prithwin)",instrument="bansuri",kind="composition",source=source,license="Public domain",license_url=source+"#Licensing",path=str(path),duration=duration,sample_rate=rate,channels=channels,bit_depth=16,reviewed=False,rights_verified=True,technical_verified=True,review_scope="Human performance. Rights holder released the recording into the public domain. Original performance converted to WAV.",evidence=dict(original=url,source_sha256=hashlib.sha256(ogg.read_bytes()).hexdigest()),verified_date=str(datetime.date.today())))
+          index.write_text(json.dumps(entries,indent=2,ensure_ascii=True)+"\n")
+          PY
+          git config user.name github-actions
+          git config user.email github-actions@users.noreply.github.com
+          git add audio catalog/index.json
+          if ! git diff --cached --quiet; then git commit -m "Store both original bansuri performances as verified WAV files"; git push origin HEAD:feature/human-bansuri; fi
