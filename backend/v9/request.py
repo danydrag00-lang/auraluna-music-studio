@@ -95,3 +95,65 @@ if __name__=="__main__":
     r=normalize(json.loads(a.request.read_text()))
     print(json.dumps(r,indent=2),flush=True)
     if a.run:subprocess.run(command(r,a.max_sections),check=True)
+
+def take_recording_selection(raw):
+    """Decode recording choices forwarded by the existing manual-job API."""
+    marker = "\nAuraluna recordings: "
+    prompt = raw.get("prompt", "")
+    if "instruments" not in raw or marker not in prompt:
+        return {}
+    description, encoded = prompt.rsplit(marker, 1)
+    selected = json.loads(encoded)
+    active = set(raw["instruments"]) | set(raw.get("nature_layers", {}))
+    allowed = {"bansuri", "ocean", "rain", "river", "forest"}
+    if not isinstance(selected, dict) or not selected.keys() <= active & allowed:
+        raise ValueError("Invalid recording selection")
+    if any(not isinstance(v, str) or not re.fullmatch("[0-9a-f]{64}", v) for v in selected.values()):
+        raise ValueError("Invalid recording ID")
+    raw["prompt"] = description
+    return selected
+
+
+def recording_overlay(source, destination, selected):
+    """Overlay selected WAVs and their licences on the read-only dataset."""
+    import hashlib
+    import urllib.request
+    base = "https://raw.githubusercontent.com/danydrag00-lang/auraluna-music-studio/9b1c37b7523a9f6abd5a00f982a7dab25f3ef551/"
+    with urllib.request.urlopen(base + "catalog/index.json", timeout=45) as response:
+        catalogue = {item["id"]: item for item in json.load(response)}
+    replaced = set()
+    for name, identity in selected.items():
+        item = catalogue[identity]
+        path = "audio/" + identity + ".wav"
+        if (item["instrument"] != name or item["path"] != path or
+                not item.get("rights_verified") or not item.get("technical_verified") or
+                item["license"] not in ("CC0-1.0", "Public domain")):
+            raise ValueError("Recording does not match the selected layer")
+        category = ("instruments/" if name == "bansuri" else "nature/") + name
+        replaced.add(category)
+        folder = destination / category
+        folder.mkdir(parents=True)
+        with urllib.request.urlopen(base + path, timeout=90) as response:
+            audio = response.read(32 * 1024 * 1024 + 1)
+        if hashlib.sha256(audio).hexdigest() != identity:
+            raise ValueError("Recording download failed integrity check")
+        (folder / (identity + ".wav")).write_bytes(audio)
+        licenses = destination / "licenses"
+        licenses.mkdir(exist_ok=True)
+        record = dict(item, category=category, commercial_use=True)
+        (licenses / (identity + ".json")).write_text(json.dumps(record))
+    for group in ("nature", "instruments", "licenses"):
+        target = destination / group
+        target.mkdir(exist_ok=True)
+        if not (source / group).is_dir():
+            continue
+        for child in (source / group).iterdir():
+            if (target / child.name).exists():
+                continue
+            if group == "licenses" and child.suffix == ".json":
+                if json.loads(child.read_text()).get("category") in replaced:
+                    continue
+            (target / child.name).symlink_to(child)
+    if (source / "models").exists():
+        (destination / "models").symlink_to(source / "models")
+    return destination

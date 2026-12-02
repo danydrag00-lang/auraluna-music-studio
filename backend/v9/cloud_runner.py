@@ -11,8 +11,9 @@ scratch.mkdir(parents=True,exist_ok=True)
 root=scratch
 os.environ["AURALUNA_ROOT"]=str(root)
 root.mkdir(parents=True,exist_ok=True)
-from request import normalize,command
+from request import normalize,command,take_recording_selection,recording_overlay
 raw=json.loads(a.request.read_text())
+selected_recordings=take_recording_selection(raw)
 r=normalize(raw)
 regen=raw.get("regenerate")
 regen_score=None
@@ -113,6 +114,8 @@ if not sources:
     sources=locate(unpack)
     if len(sources)!=1:raise RuntimeError("Archive does not contain one complete extracted asset root: "+str(sources))
 source=sources[0]
+if selected_recordings:
+    source=recording_overlay(source,Path(tempfile.mkdtemp(dir=scratch)),selected_recordings)
 print("Using asset root:",source,flush=True)
 for name in ("instruments","nature","licenses","models"):
     target=root/name

@@ -52,6 +52,15 @@ function fixtureWav(seconds=60,channels=1){
    if(u.pathname==='/file'&&u.searchParams.get('file')?.endsWith('.wav'))return route.fulfill({status:200,headers,contentType:'audio/wav',body:wave});
    return route.fulfill({status:404,headers,body:'Unexpected mocked endpoint: '+u.pathname});
   });
+  stage='library recording selection';
+  await page.goto('http://127.0.0.1:'+server.address().port+'/library.html');
+  const useLinks=page.getByRole('link',{name:'Use in ensemble'});
+  await useLinks.first().waitFor();
+  assert.equal(await useLinks.count(),10);
+  await page.locator('article').filter({hasText:'Small bansuri in E'}).getByRole('link',{name:'Use in ensemble'}).click();
+  await page.waitForFunction(()=>document.querySelector('#instrument-mixer select')?.selectedOptions[0]?.textContent==='Small bansuri in E');
+  assert(await page.getByRole('checkbox',{name:'Bansuri',exact:true}).isChecked());
+  assert.equal(await page.locator('#mix-section select').count(),5);
   stage='load homepage';await page.goto('http://127.0.0.1:'+server.address().port+'/');
   assert.match(await page.title(),/Auraluna Music Studio/);
   assert.equal(await page.locator('#generate').isDisabled(),true);

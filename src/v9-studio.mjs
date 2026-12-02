@@ -1,3 +1,4 @@
+import {supportsRecording, generationPayload} from './ensemble-recordings.mjs';
 const $=id=>document.getElementById(id);
 const instruments={felt_piano:"Felt piano",grand_piano:"Grand piano",flute:"Flute",cello:"Cello",harp:"Harp",handpan:"Handpan",bansuri:"Bansuri",singing_bowls:"Singing bowls",clarinet:"Clarinet (beta)",oboe:"Oboe (beta)",bassoon:"Bassoon (beta)"};
 const presets={
@@ -31,6 +32,35 @@ for(const [name,title] of Object.entries(natureNames)){
  const slider=document.createElement("input");slider.type="range";slider.min=-30;slider.max=6;slider.step=1;slider.value=0;slider.setAttribute("aria-label",title+" gain");
  const value=document.createElement("output");value.textContent="0 dB";row.append(label,slider,value);$("nature-mixer").append(row);natureControls[name]={check,slider,value};
 }
+const recordingMenus = {};
+async function loadRecordingMenus(){
+ const status = $('recordings-status');
+ try {
+  const response = await fetch('catalog/index.json');
+  if (!response.ok) throw Error();
+  const assets = (await response.json()).filter(supportsRecording);
+  const requested = new URLSearchParams(location.search).get('recording');
+  for (const [name,control] of Object.entries({bansuri:controls.bansuri,...natureControls})){
+   const options = assets.filter(asset => asset.instrument === name);
+   if (!options.length) continue;
+   const label = document.createElement('label');
+   label.textContent = (instruments[name] || natureNames[name]) + ' recording';
+   const select = document.createElement('select');
+   select.add(new Option('Studio default',''));
+   for (const asset of options) select.add(new Option(asset.title,asset.id));
+   label.append(select);
+   control.check.closest('.v9-track').after(label);
+   recordingMenus[name] = select;
+   select.onchange = () => { if (select.value) control.check.checked = true; refresh(); };
+   if (requested && options.some(asset => asset.id === requested)){
+    select.value = requested;
+    control.check.checked = true;
+   }
+  }
+  refresh();
+  status.textContent = 'Choose a named recording to use it in your mix. Browse and preview all recordings in the Sound library.';
+ } catch {status.textContent = 'Library recordings could not load. Reload to try again or use the studio defaults.';}
+}
 function chosenNature(){return Object.fromEntries(Object.entries(natureControls).filter(([,c])=>c.check.checked).map(([name,c])=>[name,Number(c.slider.value)]))}
 let deployedVersion="";
 function newJob(){$('job').value='v9'+Date.now().toString(36)+Math.random().toString(36).slice(2,8)}
@@ -43,6 +73,11 @@ function buildRequest(preview=false){
  {data.seconds=preview?60:Math.round(Number($('duration').value)*60);if(!Number.isInteger(data.seconds)||data.seconds<15||data.seconds>43200)throw Error('Choose a duration between 15 seconds and 12 hours.');}
  if(infer){if(!prompt)throw Error('Describe your music first.');}
  else{data.preset=$('preset').value;data.instruments=Object.keys(controls).filter(k=>controls[k].check.checked);data.nature_layers=chosenNature();data.nature=Object.keys(data.nature_layers)[0]||'none';data.gains=Object.fromEntries(data.instruments.map(k=>[k,Number(controls[k].slider.value)]));if(!data.instruments.length&&data.nature==='none')throw Error('Select at least one instrument or nature sound.');}
+ if (!infer) {
+  const selected = Object.entries(recordingMenus).filter(([name,menu]) =>
+   menu.value && (data.instruments.includes(name) || Object.hasOwn(data.nature_layers,name)));
+  if (selected.length) data.recordings = Object.fromEntries(selected.map(([name,menu]) => [name,menu.value]));
+ }
  const woodwind=(!infer&&data.instruments.some(x=>["clarinet","oboe","bassoon"].includes(x)))||(infer&&/\b(clarinet|oboe|bassoon)\b/i.test(prompt));
  if(woodwind&&(deployedVersion!=="V33-woodwind-beta"||!["fast","studio"].includes(data.engine)||data.seconds*data.variations>180||regenerationSelection||extensionSelection))throw Error("Experimental woodwinds require V33, Fast/Studio, max 3 total minutes, no extension/regeneration.");
  const natureOnly=!infer&&data.instruments.length===0&&data.nature!=='none';
@@ -184,6 +219,7 @@ function restoreSettings(r){
   for(const [k,c] of Object.entries(controls)){c.check.checked=r.instruments.includes(k);c.slider.value=Number.isFinite(r.gains?.[k])?Math.max(-30,Math.min(6,r.gains[k])):0;}
   for(const [k,c] of Object.entries(natureControls)){c.check.checked=Object.hasOwn(r.nature_layers||{},k);c.slider.value=Number.isFinite(r.nature_layers?.[k])?Math.max(-30,Math.min(6,r.nature_layers[k])):0;}
  }
+ for(const [name,menu] of Object.entries(recordingMenus)) menu.value=r.recordings?.[name]||"";
  $("composition-seed").value=typeof r.seed==="string"?r.seed:"";$("seed-variation").value=String(r.seed_variation||1);$("variations").value="1";newJob();refresh();
  $("duration").scrollIntoView({behavior:"smooth",block:"center"});$("duration").focus({preventScroll:true});
  $("library-status").textContent="Musical settings restored. Choose your full duration and generate a new composition.";
@@ -717,7 +753,7 @@ $("v9-form").onsubmit=async e=>{e.preventDefault();if(busy||submitting||pendingS
  await navigator.locks.request("auraluna-long-reserve",{ifAvailable:true},lock=>{if(!lock)throw Error("Another tab is reserving a part");reserve()});
  if(busy||submitting||pendingSlug)throw Error("A production started during reservation; verify the reserved part before retrying.");
 }
-submitting=true;lock();renderHistory();const prediction=estimate(data);const submittedAt=Date.now();selectedStarted=submittedAt;selectedEnd=0;clockRunning=true;lastChecked=0;showRequest({title:data.preset?presets[data.preset][0]:"Custom music",seconds:data.seconds,format:data.format,estimate:prediction});updateClock();showProgress("Submitting production…",true);const d=await api("/generate",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(data)});if(preparedLongPart&&!preview){const plan=readLongPlan();if(plan?.id===preparedLongPart.id){const part=plan.parts[preparedLongPart.index];part.slug=d.slug;part.pending=false;writeLongPlan(plan)}preparedLongPart=null;renderLongPlan()}pendingMeta={directStop:d.directStop===true,stopOpened:false,stopRequested:false,title:(preview?"Preview · ":"")+(data.preset?presets[data.preset][0]:"Custom music"),date:new Date(submittedAt).toISOString(),estimate:prediction,estimateSignature:prediction.signature,seconds:data.seconds,format:data.format,engine:data.engine,composition:d.composition||null,natureLayers:d.natureLayers||null,aacMode:d.aacMode||null,tuning:d.tuning||null,compute:d.compute||null,variations:data.variations,preview,requestSettings:{...data,seed:d.seed||data.seed||"",seed_variation:d.seedVariation||data.seed_variation||1},state:"QUEUED"};submitting=false;pendingSlug=d.slug;submittingSlugExpected=true;await watch(d.slug)}catch(e){submitting=false;clockRunning=false;selectedEnd=Date.now();updateClock();showProgress(e.message+" · If submission was interrupted, verify Kaggle before retrying.");unlock();renderHistory();if(autoLongPlan)pauseLongQueue("Submission interrupted. Verify the existing job before resuming.")}};
+submitting=true;lock();renderHistory();const prediction=estimate(data);const submittedAt=Date.now();selectedStarted=submittedAt;selectedEnd=0;clockRunning=true;lastChecked=0;showRequest({title:data.preset?presets[data.preset][0]:"Custom music",seconds:data.seconds,format:data.format,estimate:prediction});updateClock();showProgress("Submitting production…",true);const d=await api("/generate",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(generationPayload(data))});if(preparedLongPart&&!preview){const plan=readLongPlan();if(plan?.id===preparedLongPart.id){const part=plan.parts[preparedLongPart.index];part.slug=d.slug;part.pending=false;writeLongPlan(plan)}preparedLongPart=null;renderLongPlan()}pendingMeta={directStop:d.directStop===true,stopOpened:false,stopRequested:false,title:(preview?"Preview · ":"")+(data.preset?presets[data.preset][0]:"Custom music"),date:new Date(submittedAt).toISOString(),estimate:prediction,estimateSignature:prediction.signature,seconds:data.seconds,format:data.format,engine:data.engine,composition:d.composition||null,natureLayers:d.natureLayers||null,aacMode:d.aacMode||null,tuning:d.tuning||null,compute:d.compute||null,variations:data.variations,preview,requestSettings:{...data,seed:d.seed||data.seed||"",seed_variation:d.seedVariation||data.seed_variation||1},state:"QUEUED"};submitting=false;pendingSlug=d.slug;submittingSlugExpected=true;await watch(d.slug)}catch(e){submitting=false;clockRunning=false;selectedEnd=Date.now();updateClock();showProgress(e.message+" · If submission was interrupted, verify Kaggle before retrying.");unlock();renderHistory();if(autoLongPlan)pauseLongQueue("Submission interrupted. Verify the existing job before resuming.")}};
 $("check-job").onclick=()=>{const slug=$("existing-slug").value.trim();if(!/^auraluna-[a-f0-9]{32}$/.test(slug)){status("Invalid production slug");return}watch(slug)};
 $("extension-clear").onclick=()=>{extensionSelection=null;regenerationSelection=null;$("extension-status").textContent="No preview selected.";refresh()};
 $("cloud-archive-refresh").onclick=()=>void renderCloudArchive();$("archive-refresh").onclick=()=>void renderArchive();$("archive-persist").onclick=async()=>{try{const ok=await navigator.storage?.persist?.();$("archive-status").textContent=ok?"Persistent storage granted; keep a downloaded backup.":"Persistent storage not granted. Browser data may be evicted."}catch(e){$("archive-status").textContent=e.message}};
@@ -829,3 +865,5 @@ $("long-plan-recover-join").onclick=()=>{
 
 newJob();applyPreset();renderHistory();void renderArchive();renderLongPlan();
 try{const saved=localStorage.getItem(keyStorage);if(saved){$("remember-device").checked=true;connect(saved,true)}}catch{}
+
+void loadRecordingMenus();
