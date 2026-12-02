@@ -8,6 +8,10 @@ study_focus:["Study focus",["grand_piano","harp"],"forest"],
 emotional_relaxation:["Emotional relaxation",["felt_piano","cello"],"ocean"],
 peaceful_piano:["Peaceful piano",["felt_piano"],"none"],
 yoga_zen:["Yoga Zen",["handpan","singing_bowls"],"forest"],
+happy_bansuri:["Happy Bansuri",["bansuri"],"none"],
+morning_flute:["Flute at Sunrise",["flute"],"none"],
+garden_flute:["Flute in the Garden",["flute"],"forest"],
+moonlit_flute:["Moonlit Flute",["flute"],"river"],
 indian_meditation:["Indian meditation",["bansuri","singing_bowls"],"river"],
 rain_sleep:["Rain sleep",[],"rain"],ocean_sleep:["Ocean sleep",[],"ocean"],forest_relaxation:["Forest relaxation",[],"forest"],river_relaxation:["River relaxation",[],"river"]};
 for(const [key,[name]] of Object.entries(presets))$('preset').add(new Option(name,key));

@@ -12,6 +12,10 @@ ROOT=Path(os.environ.get("AURALUNA_ROOT","/kaggle/working/Auraluna-V9"))
 HERE=Path(__file__).resolve().parent
 PRESETS={
  "yoga_zen":("meditation","handpan,singing_bowls","forest"),
+ "happy_bansuri":("luxury_spa","bansuri","none"),
+ "morning_flute":("luxury_spa","flute","none"),
+ "garden_flute":("luxury_spa","flute","forest"),
+ "moonlit_flute":("luxury_spa","flute","river"),
  "indian_meditation":("meditation","bansuri,singing_bowls","river"),
  "luxury_spa":("luxury_spa","felt_piano,flute,cello,harp","river"),
  "deep_sleep":("deep_sleep","felt_piano,cello","rain"),
@@ -152,7 +156,7 @@ for v in range(1,a.variations+1):
                 (isolated/d).symlink_to(ROOT/d,target_is_directory=True)
             env=dict(os.environ,AURALUNA_ROOT=str(isolated),AURALUNA_TONIC=str([48,50,53,55,57][int(hashlib.sha256((creative_seed+str(musical_v)).encode()).hexdigest(),16)%5]))
             if a.engine in ("fast","studio"):env["AURALUNA_PERFORMANCE_SEED"]=str(seed_for(musical_v,i,"performance"))
-            env.update(AURALUNA_SECTION=str(i),AURALUNA_SECTIONS=str(count),AURALUNA_MOTIF_SEED=str(int(hashlib.sha256((creative_seed+":"+str(musical_v)+(":"+str(i) if a.composition=="independent" else "")).encode()).hexdigest()[:16],16)),AURALUNA_COMPOSITION=a.composition)
+            env.update(AURALUNA_FLUTE_STYLE=a.preset,AURALUNA_SECTION=str(i),AURALUNA_SECTIONS=str(count),AURALUNA_MOTIF_SEED=str(int(hashlib.sha256((creative_seed+":"+str(musical_v)+(":"+str(i) if a.composition=="independent" else "")).encode()).hexdigest()[:16],16)),AURALUNA_COMPOSITION=a.composition)
             if a.seconds<=60 and count==1 and a.tuning=="standard":env["AURALUNA_STEMS"]="1"
             for attempt in range(3):
                 env["AURALUNA_PERFORMANCE_SEED"]=str(seed_for(musical_v,i,attempt,"performance"))
