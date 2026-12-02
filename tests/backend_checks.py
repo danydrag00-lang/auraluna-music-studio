@@ -7,7 +7,22 @@ from audit_assets import audit
 from request import normalize
 from join_parts import smooth_filter, smooth_join
 import subprocess, shutil, json
+from stop_runner import supervise
+
 class Checks(unittest.TestCase):
+    def test_stop_supervisor(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            marker = Path(tmp) / "stopped.txt"
+            self.assertEqual(supervise(["missing-command"], lambda: True, marker), 0)
+            self.assertTrue(marker.exists())
+            marker.unlink()
+            checks = iter([False, True])
+            self.assertEqual(supervise([sys.executable, "-c", "import time;time.sleep(60)"], lambda: next(checks), marker, 0.05), 0)
+            self.assertTrue(marker.exists())
+            marker.unlink()
+            self.assertEqual(supervise([sys.executable, "-c", "raise SystemExit(3)"], lambda: False, marker), 3)
+            self.assertFalse(marker.exists())
+
     def test_request(self):
         r=normalize(dict(job="Test01",instruments=["flute"],nature_layers={},seconds=60,engine="studio",format="flac"))
         self.assertEqual(r["seconds"],60)

@@ -138,6 +138,7 @@ const API="https://auraluna-api.dhanushmanoharan1996.workers.dev";
 let key="",busy=false,timer=null,active="",attempt=0;
 const historyKey="auraluna-v9-jobs";
 function history(){try{return JSON.parse(localStorage.getItem(historyKey)||"[]").filter(x=>/^auraluna-[a-f0-9]{32}$/.test(x.slug))}catch{return []}}
+let stoppingSlug="";
 let pendingMeta=null, pendingSlug="", submitting=false;
 function lock(){busy=true;$("preview").disabled=true;$("generate").disabled=true;$("generate").textContent=submitting?"Submitting production…":"Production in progress";syncStopGeneration()}
 document.addEventListener("visibilitychange",()=>{if(document.hidden)continuousObservation=false});
@@ -286,7 +287,7 @@ async function connect(value,remember){
  finally{if(version===connectionVersion)$("connect").disabled=false}
 }
 $("connect").onclick=()=>connect($("access-key").value.trim(),$("remember-device").checked);
-$("disconnect").onclick=()=>{if(submitting){showProgress("Submission is still being confirmed. Disconnect after the request returns.",true);return}++connectionVersion;closeCatalogueAudio();forgetKey();key="";clearTimeout(timer);++monitorVersion;active="";clockRunning=false;$("production-panel").hidden=true;$("credentials").hidden=false;$("connect").disabled=false;$("generate").disabled=true;$("generate").textContent="Generate Music";status("Disconnected");pendingSlug="";busy=false;$("players").replaceChildren()};
+$("disconnect").onclick=()=>{if(submitting){showProgress("Submission is still being confirmed. Disconnect after the request returns.",true);return}++connectionVersion;closeCatalogueAudio();forgetKey();key="";clearTimeout(timer);++monitorVersion;active="";clockRunning=false;$("production-panel").hidden=true;$("credentials").hidden=false;$("connect").disabled=false;$("generate").disabled=true;$("generate").textContent="Generate Music";status("Disconnected");pendingSlug="";busy=false;syncStopGeneration();$("players").replaceChildren()};
 // Waveforms are measured from decoded output, never fabricated.
 // Bound decoding to short preview files to avoid large PCM allocations.
 async function previewPeaks(url){
@@ -608,8 +609,12 @@ async function poll(slug,version=monitorVersion){
   if(done)selectedEnd=selectedEnd||lastChecked;
   const success=["COMPLETE","COMPLETED","SUCCESS"].includes(state);
   if(!done||success){pendingSlug=slug;lock()}
-  updateSaved(slug,{state:success?"VERIFYING":state,observedEnd:selectedEnd});
+  updateSaved(slug,{state:success?"VERIFYING":state,directStop:d.directStop===true,...(d.stopRequested?{stopRequested:true}:{}),observedEnd:selectedEnd});
   updateClock();
+  if(d.stopRequested && !done){
+   showProgress(state==="QUEUED"?"Stop requested. The renderer will exit when Kaggle starts it.":"Stop requested. Waiting for the renderer to exit.",true);
+   next=15000;return
+  }
   const uncertain=["UNKNOWN","UNSPECIFIED","UNDEFINED","NULL","0","STATUS_UNSPECIFIED"].includes(state);
   if(["COMPLETE","COMPLETED","SUCCESS"].includes(state)||uncertain||state==="RUNNING"){
    if(state!=="RUNNING")showProgress(uncertain?"Checking for saved audio…":"Production complete. Preparing audio…",true);
@@ -633,7 +638,7 @@ async function poll(slug,version=monitorVersion){
   }
   unknownChecks=0;
   if(["ERROR","FAILED","CANCELLED","CANCELED","CANCEL_ACKNOWLEDGED"].includes(state)){
-   showProgress((state.includes("CANCEL")?"Production canceled.":"Production failed.")+(d.failureMessage?" "+d.failureMessage:" No further details supplied by Kaggle."));
+   showProgress((state.includes("CANCEL")?"Production canceled.":"Production failed.")+(d.failureMessage?" "+d.failureMessage:""));
    release(slug);renderHistory();renderLongPlan();if(autoLongPlan)pauseLongQueue("A part failed or was cancelled. Verify the job before continuing.");return
   }
   attempt=0;
@@ -653,22 +658,37 @@ async function poll(slug,version=monitorVersion){
 }
 $("check-status").onclick=()=>{if(active){attempt=0;unknownChecks=0;poll(active,monitorVersion)}};
 $("production-details").onclick=()=>{if(active)window.open("https://www.kaggle.com/code/dhanushdrag/"+active,"_blank","noopener,noreferrer")};
-var stopGeneration=document.createElement("button");
-stopGeneration.type="button";stopGeneration.className="v9-secondary";stopGeneration.textContent="Stop generation · Kaggle";stopGeneration.style.color="#c93636";stopGeneration.style.borderColor="#c93636";stopGeneration.hidden=true;
-$("production-details").after(stopGeneration);
 function syncStopGeneration(){
- if(!stopGeneration)return;
- const slug=pendingSlug||active;
- const saved=history().find(x=>x.slug===slug);
- stopGeneration.hidden=!slug||!/^auraluna-[a-f0-9]{32}$/.test(slug)||terminalStates.has(saved?.state)||!busy;
- stopGeneration.disabled=submitting;
+ const slug=pendingSlug;
+ const saved=slug && history().find(row=>row.slug===slug);
+ const available=Boolean(key && busy && !submitting && /^auraluna-[a-f0-9]{32}$/.test(slug)
+   && !terminalStates.has(saved?.state) && !["VERIFYING","CANCEL_REQUESTED"].includes(saved?.state));
+ const stopping=available && (saved?.stopRequested || stoppingSlug===slug);
+ $("stop-generation").disabled=!available || stopping;
+ $("stop-generation").textContent=stopping?"Stopping…":"Stop Generation";
+ $("stop-help").hidden=!(available && (saved?.stopOpened || stopping));
+ if(available)$("stop-session-link").href="https://www.kaggle.com/code/dhanushdrag/"+slug;
 }
-stopGeneration.onclick=()=>{
- const slug=pendingSlug||active;
- if(!/^auraluna-[a-f0-9]{32}$/.test(slug)||terminalStates.has(history().find(x=>x.slug===slug)?.state))return;
- if(autoLongPlan)pauseLongQueue("Queue paused. Stop the active session in Kaggle before resuming.");
- window.open("https://www.kaggle.com/code/dhanushdrag/"+slug,"_blank","noopener,noreferrer");
- showProgress("Kaggle opened. In Active Events, select this production and choose Stop Session. Auraluna will keep checking until Kaggle confirms cancellation.",true);
+$("stop-generation").onclick=async()=>{
+ syncStopGeneration();
+ if($("stop-generation").disabled)return;
+ const slug=pendingSlug;
+ if(autoLongPlan)pauseLongQueue("Queue paused while this production stops.");
+ if(history().find(row=>row.slug===slug)?.directStop){
+  stoppingSlug=slug;syncStopGeneration();
+  try{
+   await api("/stop?slug="+encodeURIComponent(slug),{method:"POST"});
+   updateSaved(slug,{stopRequested:true});
+   if(pendingSlug===slug)showProgress("Stop requested. Waiting for the renderer to exit.",true);
+  }catch(e){
+   updateSaved(slug,{stopOpened:true});
+   if(pendingSlug===slug)showProgress("Could not confirm the stop request. Retry or open the Kaggle production.");
+  }finally{if(stoppingSlug===slug)stoppingSlug="";syncStopGeneration()}
+  return
+ }
+ window.open($("stop-session-link").href,"_blank","noopener,noreferrer");
+ updateSaved(slug,{stopOpened:true});
+ $("stop-help").hidden=false;
 };
 
 $("v9-form").addEventListener("input",refresh);$("preset").addEventListener("change",applyPreset);
@@ -686,7 +706,7 @@ $("v9-form").onsubmit=async e=>{e.preventDefault();if(busy||submitting||pendingS
  await navigator.locks.request("auraluna-long-reserve",{ifAvailable:true},lock=>{if(!lock)throw Error("Another tab is reserving a part");reserve()});
  if(busy||submitting||pendingSlug)throw Error("A production started during reservation; verify the reserved part before retrying.");
 }
-submitting=true;lock();renderHistory();const prediction=estimate(data);const submittedAt=Date.now();selectedStarted=submittedAt;selectedEnd=0;clockRunning=true;lastChecked=0;showRequest({title:data.preset?presets[data.preset][0]:"Custom music",seconds:data.seconds,format:data.format,estimate:prediction});updateClock();showProgress("Submitting production…",true);const d=await api("/generate",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(data)});if(preparedLongPart&&!preview){const plan=readLongPlan();if(plan?.id===preparedLongPart.id){const part=plan.parts[preparedLongPart.index];part.slug=d.slug;part.pending=false;writeLongPlan(plan)}preparedLongPart=null;renderLongPlan()}pendingMeta={title:(preview?"Preview · ":"")+(data.preset?presets[data.preset][0]:"Custom music"),date:new Date(submittedAt).toISOString(),estimate:prediction,estimateSignature:prediction.signature,seconds:data.seconds,format:data.format,engine:data.engine,composition:d.composition||null,natureLayers:d.natureLayers||null,aacMode:d.aacMode||null,tuning:d.tuning||null,compute:d.compute||null,variations:data.variations,preview,requestSettings:{...data,seed:d.seed||data.seed||"",seed_variation:d.seedVariation||data.seed_variation||1},state:"QUEUED"};submitting=false;pendingSlug=d.slug;submittingSlugExpected=true;await watch(d.slug)}catch(e){submitting=false;clockRunning=false;selectedEnd=Date.now();updateClock();showProgress(e.message+" · If submission was interrupted, verify Kaggle before retrying.");unlock();renderHistory();if(autoLongPlan)pauseLongQueue("Submission interrupted. Verify the existing job before resuming.")}};
+submitting=true;lock();renderHistory();const prediction=estimate(data);const submittedAt=Date.now();selectedStarted=submittedAt;selectedEnd=0;clockRunning=true;lastChecked=0;showRequest({title:data.preset?presets[data.preset][0]:"Custom music",seconds:data.seconds,format:data.format,estimate:prediction});updateClock();showProgress("Submitting production…",true);const d=await api("/generate",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(data)});if(preparedLongPart&&!preview){const plan=readLongPlan();if(plan?.id===preparedLongPart.id){const part=plan.parts[preparedLongPart.index];part.slug=d.slug;part.pending=false;writeLongPlan(plan)}preparedLongPart=null;renderLongPlan()}pendingMeta={directStop:d.directStop===true,stopOpened:false,stopRequested:false,title:(preview?"Preview · ":"")+(data.preset?presets[data.preset][0]:"Custom music"),date:new Date(submittedAt).toISOString(),estimate:prediction,estimateSignature:prediction.signature,seconds:data.seconds,format:data.format,engine:data.engine,composition:d.composition||null,natureLayers:d.natureLayers||null,aacMode:d.aacMode||null,tuning:d.tuning||null,compute:d.compute||null,variations:data.variations,preview,requestSettings:{...data,seed:d.seed||data.seed||"",seed_variation:d.seedVariation||data.seed_variation||1},state:"QUEUED"};submitting=false;pendingSlug=d.slug;submittingSlugExpected=true;await watch(d.slug)}catch(e){submitting=false;clockRunning=false;selectedEnd=Date.now();updateClock();showProgress(e.message+" · If submission was interrupted, verify Kaggle before retrying.");unlock();renderHistory();if(autoLongPlan)pauseLongQueue("Submission interrupted. Verify the existing job before resuming.")}};
 $("check-job").onclick=()=>{const slug=$("existing-slug").value.trim();if(!/^auraluna-[a-f0-9]{32}$/.test(slug)){status("Invalid production slug");return}watch(slug)};
 $("extension-clear").onclick=()=>{extensionSelection=null;regenerationSelection=null;$("extension-status").textContent="No preview selected.";refresh()};
 $("cloud-archive-refresh").onclick=()=>void renderCloudArchive();$("archive-refresh").onclick=()=>void renderArchive();$("archive-persist").onclick=async()=>{try{const ok=await navigator.storage?.persist?.();$("archive-status").textContent=ok?"Persistent storage granted; keep a downloaded backup.":"Persistent storage not granted. Browser data may be evicted."}catch(e){$("archive-status").textContent=e.message}};
@@ -787,12 +807,12 @@ $("long-plan-join").onclick=async()=>{
   statusEl.textContent="Submitting assembly…";
   const d=await api("/join",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({parts:p.parts.map(x=>x.slug),format:p.settings.format,mode,bitrate})});
   p.joinSlug=d.slug;p.joinPending=false;writeLongPlan(p);
-  pendingMeta={title:"Extended production · "+p.parts.length+" hours",date:new Date().toISOString(),seconds:p.parts.length*3600-(mode==="smooth"?(p.parts.length-1)*12:0),format:p.settings.format,engine:mode==="smooth"?"smooth_join":"packet_join",compute:"CPU",variations:1,state:"QUEUED"};
+  pendingMeta={directStop:d.directStop===true,stopOpened:false,stopRequested:false,title:"Extended production · "+p.parts.length+" hours",date:new Date().toISOString(),seconds:p.parts.length*3600-(mode==="smooth"?(p.parts.length-1)*12:0),format:p.settings.format,engine:mode==="smooth"?"smooth_join":"packet_join",compute:"CPU",variations:1,state:"QUEUED"};
   submitting=false;pendingSlug=d.slug;submittingSlugExpected=true;statusEl.textContent="Assembly submitted. Open the completed production to download the joined file.";await watch(d.slug);
  }catch(e){submitting=false;unlock();statusEl.textContent=e.message+" · Verify Kaggle before submitting again."}
 };
 $("long-plan-recover-join").onclick=()=>{
- try{const p=readLongPlan();if(!p?.joinPending||p.joinSlug)throw Error("No uncertain assembly submission.");const slug=prompt("Enter the confirmed assembly production ID");if(!slug)return;if(!/^auraluna-[a-f0-9]{32}$/.test(slug))throw Error("Invalid production ID");p.joinSlug=slug;p.joinPending=false;writeLongPlan(p);pendingMeta={title:"Extended production · "+p.parts.length+" hours",date:new Date().toISOString(),seconds:p.parts.length*3600,format:p.settings.format,engine:"packet_join",compute:"CPU",variations:1,state:"QUEUED"};remember(slug);pendingMeta=null;$("long-plan-status").textContent="Assembly linked. Press Join completed parts to open it."}catch(e){$("long-plan-status").textContent=e.message}
+ try{const p=readLongPlan();if(!p?.joinPending||p.joinSlug)throw Error("No uncertain assembly submission.");const slug=prompt("Enter the confirmed assembly production ID");if(!slug)return;if(!/^auraluna-[a-f0-9]{32}$/.test(slug))throw Error("Invalid production ID");p.joinSlug=slug;p.joinPending=false;writeLongPlan(p);pendingMeta={directStop:d.directStop===true,stopOpened:false,stopRequested:false,title:"Extended production · "+p.parts.length+" hours",date:new Date().toISOString(),seconds:p.parts.length*3600,format:p.settings.format,engine:"packet_join",compute:"CPU",variations:1,state:"QUEUED"};remember(slug);pendingMeta=null;$("long-plan-status").textContent="Assembly linked. Press Join completed parts to open it."}catch(e){$("long-plan-status").textContent=e.message}
 };
 
 
