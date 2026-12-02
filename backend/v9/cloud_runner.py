@@ -28,7 +28,7 @@ if regen is not None:
     original_report=json.loads(regen_score.with_name(prefix+"completed.json").read_text())
     original_licences=json.loads(regen_score.with_name(prefix+"licences.json").read_text())
     if original_report.get("seconds")!=r["seconds"] or original_report.get("quality",{}).get("status") not in ("technical_checks_passed","stem_regeneration_verified"):raise RuntimeError("Original score duration or validation mismatch")
-    originals={name:regen_score.with_name(prefix+"stem_"+name+".flac") for name in allowed}
+    originals={name:regen_score.with_name(prefix+"stem_"+name+".flac") for name in allowed|{"clarinet","oboe","bassoon","nature_rain","nature_river","nature_ocean","nature_forest"}}
     originals={k:v for k,v in originals.items() if v.is_file()}
     if regen["instrument"] not in originals:raise RuntimeError("Selected original stem missing")
     r["engine"]="fast"
@@ -187,7 +187,7 @@ if regen_score is not None:
     mix*=min(1.,10**(-3/20)/peak)
     sf.write(folder/"music.flac",mix,48000,subtype="PCM_24")
     (folder/"licences.json").write_text(json.dumps(original_licences,indent=2))
-    (folder/"completed.json").write_text(json.dumps({"engine":"stem_regeneration","seconds":r["seconds"],"sample_rate":48000,"file":"music.flac","quality":{"status":"stem_regeneration_verified","decoded_seconds":r["seconds"],"sample_rate":48000,"channels":2,"warnings":["Dry audition mix; nature, shared room effects and original mastering are not included."]},"regeneration":{"instrument":target,"source_slug":regen["slug"],"source_variation":regen["variation"],"preserved_stems":sorted(k for k in originals if k!=target),"unchanged_stems_sha256_verified":True}},indent=2))
+    (folder/"completed.json").write_text(json.dumps({"engine":"stem_regeneration","seconds":r["seconds"],"sample_rate":48000,"file":"music.flac","quality":{"status":"stem_regeneration_verified","decoded_seconds":r["seconds"],"sample_rate":48000,"channels":2,"warnings":["Dry audition mix before shared room effects and original mastering."]},"regeneration":{"instrument":target,"source_slug":regen["slug"],"source_variation":regen["variation"],"preserved_stems":sorted(k for k in originals if k!=target),"unchanged_stems_sha256_verified":True}},indent=2))
 elif nature_only:
     print("AURALUNA STAGE: mixing nature and encoding audio",flush=True)
     subprocess.run(command(r,12),check=True)
@@ -278,7 +278,7 @@ for i in range(1,r["variations"]+1):
     if extension_source is None:
         for stem in source.glob("stem_*.flac"):
             shutil.copy2(stem,output/f"variation_{i}_{stem.name}")
-        if any(source.glob("stem_*.flac")) and (source/"section_0000.mid").is_file():
+        if r["seconds"]<=60 and any(source.glob("stem_*.flac")) and (source/"section_0000.mid").is_file():
             shutil.copy2(source/"section_0000.mid",output/f"variation_{i}_score.mid")
 print(f"PERF total engine execution: {time.monotonic()-started_job:.1f}s",flush=True)
 print("AURALUNA COMPLETE",flush=True)
