@@ -160,7 +160,7 @@ if regen_score is not None:
     midi=folder/"section_0000.mid"
     shutil.copy2(regen_score,midi)
     target=regen["instrument"]
-    mood={"deep_sleep":"deep_sleep","peaceful_piano":"deep_sleep","luxury_spa":"luxury_spa"}.get(r["preset"],"meditation")
+    mood={"deep_sleep":"deep_sleep","peaceful_piano":"deep_sleep","luxury_spa":"luxury_spa","study_focus":"study_focus"}.get(r["preset"],"meditation")
     env=dict(os.environ,AURALUNA_FLUTE_STYLE=r["preset"],AURALUNA_STEMS="1",AURALUNA_PERFORMANCE_SEED=str(int.from_bytes(os.urandom(8),"big")),AURALUNA_REGENERATE="1")
     subprocess.run([sys.executable,str(engine/"arrange.py"),"--root",str(root),"--midi",str(midi),"--mood",mood,"--seconds",str(r["seconds"]),"--instruments",target,"--nature","none","--section","--gains",json.dumps(r["gains"])],env=env,check=True)
     new=folder/"ensemble"/("stem_"+target+".flac")

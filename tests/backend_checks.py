@@ -29,6 +29,12 @@ class Checks(unittest.TestCase):
         self.assertEqual(r["instruments"],["flute"])
         for patch in ({"seconds":0},{"instruments":["unknown"]},{"gains":{"flute":100}},{"seed":"bad seed"}):
             with self.assertRaises(ValueError):normalize({**r,**patch})
+    def test_focus_preset(self):
+        for prompt in ('Relaxing Music for Focus and Productivity','instrumental for deep work'):
+            r=normalize(dict(job='FocusTest',prompt=prompt,seconds=60,engine='studio'))
+            self.assertEqual(r['preset'],'study_focus')
+            self.assertEqual(r['instruments'],['felt_piano','harp'])
+            self.assertEqual(r['nature_layers'],{})
     def test_asset_audit(self):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp)

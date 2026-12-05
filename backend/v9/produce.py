@@ -20,7 +20,7 @@ PRESETS={
  "luxury_spa":("luxury_spa","felt_piano,flute,cello,harp","river"),
  "deep_sleep":("deep_sleep","felt_piano,cello","rain"),
  "meditation":("meditation","flute,harp","ocean"),
- "study_focus":("luxury_spa","grand_piano,harp","forest"),
+ "study_focus":("study_focus","felt_piano,harp","none"),
  "emotional_relaxation":("meditation","felt_piano,cello","ocean"),
  "peaceful_piano":("deep_sleep","felt_piano","none"),
  "rain_sleep":(None,None,"rain"),

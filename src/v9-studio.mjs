@@ -5,7 +5,7 @@ const presets={
 luxury_spa:["Luxury spa",["felt_piano","flute","cello","harp"],"river"],
 deep_sleep:["Deep sleep",["felt_piano","cello"],"rain"],
 meditation:["Meditation",["flute","harp"],"ocean"],
-study_focus:["Study focus",["grand_piano","harp"],"forest"],
+study_focus:["Relaxing Music for Focus and Productivity",["felt_piano","harp"],"none"],
 emotional_relaxation:["Emotional relaxation",["felt_piano","cello"],"ocean"],
 peaceful_piano:["Peaceful piano",["felt_piano"],"none"],
 yoga_zen:["Yoga Zen",["handpan","singing_bowls"],"forest"],
@@ -863,7 +863,7 @@ $("long-plan-recover-join").onclick=()=>{
 };
 
 
-newJob();applyPreset();renderHistory();void renderArchive();renderLongPlan();
+newJob();if(new URLSearchParams(location.search).get("preset")==="study_focus"){$("preset").value="study_focus";$("mode").value="manual";$("composition-engine").value="studio";$("composition-style").value="thematic";}applyPreset();renderHistory();void renderArchive();renderLongPlan();
 try{const saved=localStorage.getItem(keyStorage);if(saved){$("remember-device").checked=true;connect(saved,true)}}catch{}
 
 void loadRecordingMenus();

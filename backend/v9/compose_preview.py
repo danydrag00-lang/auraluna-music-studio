@@ -54,7 +54,7 @@ import soundfile as sf
 from scipy.signal import butter,sosfilt
 
 p=argparse.ArgumentParser()
-p.add_argument("--mood",choices=["deep_sleep","luxury_spa","meditation","peaceful_piano"],default="luxury_spa")
+p.add_argument("--mood",choices=["deep_sleep","luxury_spa","meditation","peaceful_piano","study_focus"],default="luxury_spa")
 p.add_argument("--seconds",type=int,default=30)
 p.add_argument("--engine",choices=["aria","fast","studio"],default="aria")
 p.add_argument("--midi-only",action="store_true",help="Skip unused preview rendering during production")
@@ -81,9 +81,9 @@ if a.engine=="studio":
     motif=theme.integers(0,7,size=int(theme.integers(5,10)))
     phrase_style=int(theme.integers(0,4))
     melody_center=int(theme.choice([65,69,72,76]))
-    beat=float(theme.uniform(1.55,1.95) if minor else theme.uniform(1.13,1.55))
+    beat=float(theme.uniform(.83,.94) if a.mood=="study_focus" else theme.uniform(1.55,1.95) if minor else theme.uniform(1.13,1.55))
     bars=max(2,round(a.seconds/(beat*4)))
-    weights=np.array([1+.045*math.sin(i*.7)+float(rng.uniform(-.025,.025)) for i in range(bars)])
+    weights=np.array([1+.012*math.sin(i*.7)+float(rng.uniform(-.01,.01)) if a.mood=="study_focus" else 1+.045*math.sin(i*.7)+float(rng.uniform(-.025,.025)) for i in range(bars)])
     edges=np.concatenate(([0.],np.cumsum(weights/weights.sum()*a.seconds)))
     midi=pretty_midi.PrettyMIDI()
     track=pretty_midi.Instrument(0)
@@ -119,7 +119,7 @@ if a.engine=="studio":
             answer=min((p for p in range(52,73) if p%12==pc_answer),key=lambda p:abs(p-voices[-1]))
             note(answer,t+length*.68,length*.26,34+3*arc)
         # Answer a melodic question in the second half of each four-bar phrase.
-        density=int(rng.integers(1,3) if minor else rng.integers(2,5))
+        density=int(rng.integers(1,3) if minor or a.mood=="study_focus" else rng.integers(2,5))
         if i%4==3:density=1
         if i==bars-1:density=1
         patterns=((.20,.43,.65,.82),(.12,.32,.58,.80),(.28,.48,.67,.85),(.16,.38,.60,.76))
@@ -150,7 +150,7 @@ if a.engine=="fast":
     scale=[0,2,3,5,7,8,10] if a.mood=="deep_sleep" else [0,2,4,5,7,9,11]
     progressions=[[0,5,3,0],[0,3,1,0],[0,2,3,5],[0,3,4,0],[5,3,0,2],[0,4,5,3],[0,2,5,4],[0,1,3,0],[3,0,2,5],[0,5,1,4],[0,3,5,2],[0,4,2,3]]
     roots=progressions[(int(theme.integers(len(progressions)))+(section//2 if thematic else 0))%len(progressions)]
-    beat=float(theme.uniform(1.05,1.28) if a.mood=="luxury_spa" else theme.uniform(1.35,1.75))
+    beat=float(theme.uniform(.83,.94) if a.mood=="study_focus" else theme.uniform(1.05,1.28) if a.mood=="luxury_spa" else theme.uniform(1.35,1.75))
     motif=theme.integers(0,3,size=int(theme.integers(5,10)))
     phrase_style=int(theme.integers(0,4))
     midi=pretty_midi.PrettyMIDI()
@@ -161,7 +161,7 @@ if a.engine=="fast":
         if end>t:track.notes.append(pretty_midi.Note(int(np.clip(v,25,68)),int(p),float(t),float(end)))
     t=0.;i=0
     while t<a.seconds:
-        breath=1+.055*math.sin(i*.72)+float(rng.uniform(-.025,.025))
+        breath=1+.012*math.sin(i*.72)+float(rng.uniform(-.01,.01)) if a.mood=="study_focus" else 1+.055*math.sin(i*.72)+float(rng.uniform(-.025,.025))
         b=beat*breath;phrase=b*4
         degree=roots[i%len(roots)]
         if i==0 or t+phrase>=a.seconds:degree=0
@@ -174,7 +174,7 @@ if a.engine=="fast":
         for j,pitch in enumerate(pitches):
             note(pitch,t+b*(.15+j*(.48 if i%4<2 else .18)),phrase*(.65-.06*j),37+swell+rng.uniform(-4,4))
         slots=([.45,1.35,2.30,3.15],[.65,1.8,2.95],[.30,1.25,2.65],[.80,1.55,2.30,3.05])[phrase_style] if i%4!=3 else [.85,2.4]
-        if a.mood=="deep_sleep":slots=slots[:2]
+        if a.mood in ("deep_sleep","study_focus"):slots=slots[:2]
         for j,slot in enumerate(slots):
             if j and rng.random()<( .36 if a.mood=="deep_sleep" else .19):continue
             d=degrees[int(motif[(j+i)%len(motif)])] if rng.random()<(.88 if thematic else .65) else int(rng.choice(degrees))
@@ -194,7 +194,7 @@ mode=int(rng.integers(0,3))
 scale=([0,2,4,5,7,9,11],[0,2,3,5,7,9,10],[0,2,4,5,7,9,10])[mode]
 progressions=[(0,3,5,0),(0,5,1,4),(0,2,3,0),(5,3,0,4),(0,1,5,3),(0,4,2,5),(3,0,5,4),(0,5,3,2)]
 roots=progressions[int(rng.integers(len(progressions)))]
-speed={"deep_sleep":1.3,"luxury_spa":1.0,"meditation":1.2,"peaceful_piano":1.1}[a.mood]
+speed={"deep_sleep":1.3,"luxury_spa":1.0,"meditation":1.2,"peaceful_piano":1.1,"study_focus":.95}[a.mood]
 seed=pretty_midi.PrettyMIDI()
 track=pretty_midi.Instrument(0)
 previous=key+19
