@@ -5,6 +5,8 @@ on:
     paths:
       - 'backend/v9/**'
       - 'tests/backend_checks.py'
+      - 'tests/tempo_test.py'
+      - 'src/v9-studio.mjs'
       - '.github/workflows/backend-reliability.yml'
   workflow_dispatch:
 permissions:
@@ -23,3 +25,4 @@ jobs:
       - run: node --check src/v9-studio.mjs
       - run: node --input-type=module --check < backend/v9/worker.js
       - run: python tests/backend_checks.py
+      - run: python tests/tempo_test.py
