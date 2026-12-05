@@ -82,7 +82,7 @@ export default {async fetch(req,env){
  if(req.method==="OPTIONS")return new Response(null,{status:204,headers});
  const url=new URL(req.url);
  const configured=Boolean(env.KAGGLE_USERNAME&&env.KAGGLE_API_TOKEN&&env.AURALUNA_ACCESS_KEY);
- if(url.pathname==="/"||url.pathname==="/health")return reply({service:"Auraluna",version:"V33-woodwind-beta",customBpm:true,archiveConfigured:Boolean(env.AURALUNA_ARCHIVE),configured,datasetConfigured:Boolean(env.KAGGLE_DATASET),cpuRouting:true});
+ if(url.pathname==="/"||url.pathname==="/health")return reply({service:"Auraluna",version:"V33-woodwind-beta",customBpm:true,tempoExport:true,archiveConfigured:Boolean(env.AURALUNA_ARCHIVE),configured,datasetConfigured:Boolean(env.KAGGLE_DATASET),cpuRouting:true});
  if(!configured)return reply({error:"Credentials missing"},503);
  const bucket=env.AURALUNA_ARCHIVE;
  const slug=url.searchParams.get("slug")||"";
@@ -131,6 +131,34 @@ export default {async fetch(req,env){
     const result=await call("SaveKernel",{slug:env.KAGGLE_USERNAME+"/"+slug,newTitle:slug.replaceAll("-"," "),text:source,language:"python",kernelType:"script",isPrivate:true,enableGpu:false,enableTpu:false,enableInternet:true,datasetDataSources:[],kernelDataSources:parts.map(p=>env.KAGGLE_USERNAME+"/"+p),competitionDataSources:[],modelDataSources:[]});
     if(!result.ref&&!result.kernelId)throw Error("Kaggle did not confirm join notebook");
     return reply({job,slug,directStop:Boolean(bucket),status:"submitted",compute:"CPU"},202);
+  }
+  if(url.pathname==="/tempo"&&req.method==="POST"){
+    const b=await req.json();
+    const validSpeed=v=>typeof v==="number"&&Number.isFinite(v)&&v>=0.5&&v<=1.5;
+    if(!b||!/^auraluna-[a-f0-9]{32}$/.test(b.slug)||![1,2,3].includes(b.variation)||!["wav","flac","m4a","mp3"].includes(b.sourceFormat)||!["wav","m4a","mp3"].includes(b.format))return reply({error:"Invalid tempo source or format"},400);
+    const payload={slug:b.slug,variation:b.variation,sourceFormat:b.sourceFormat,format:b.format,keepDuration:b.keepDuration??false};
+    if(typeof payload.keepDuration!=="boolean")return reply({error:"Invalid duration option"},400);
+    if(b.speeds!==undefined){
+      const allowed=[...instruments,...nature.slice(1).map(n=>"nature_"+n)];
+      if(!b.speeds||typeof b.speeds!=="object"||Array.isArray(b.speeds)||Object.entries(b.speeds).some(([k,v])=>!allowed.includes(k)||!validSpeed(v)))return reply({error:"Invalid stem speed"},400);
+      payload.speeds=b.speeds;
+      if(b.gains!==undefined){if(!b.gains||typeof b.gains!=="object"||Array.isArray(b.gains)||Object.entries(b.gains).some(([k,v])=>!allowed.includes(k)||typeof v!=="number"||!Number.isFinite(v)||v< -60||v>0))return reply({error:"Invalid stem gains"},400);payload.gains=b.gains;}
+    }else{if(!validSpeed(b.speed)||payload.keepDuration)return reply({error:"Invalid mixed audio speed or duration option"},400);payload.speed=b.speed;}
+    const job=crypto.randomUUID().replaceAll("-",""),newSlug="auraluna-"+job;
+    const source=[
+      "import subprocess,sys,urllib.request",
+      "from pathlib import Path",
+      "engine=Path('/kaggle/temp/auraluna-tempo')",
+      "engine.mkdir(parents=True,exist_ok=True)",
+      "for name in ['tempo.py','tempo_runner.py']:",
+      "    urllib.request.urlretrieve("+JSON.stringify(BASE)+" + name, engine / name)",
+      "request=engine / 'tempo.json'",
+      "request.write_text("+JSON.stringify(JSON.stringify(payload))+")",
+      await runner(newSlug,"[sys.executable,str(engine / 'tempo_runner.py'),str(request)]")
+    ].join("\n");
+    const result=await call("SaveKernel",{slug:env.KAGGLE_USERNAME+"/"+newSlug,newTitle:newSlug.replaceAll("-"," "),text:source,language:"python",kernelType:"script",isPrivate:true,enableGpu:false,enableTpu:false,enableInternet:true,datasetDataSources:[],kernelDataSources:[env.KAGGLE_USERNAME+"/"+b.slug],competitionDataSources:[],modelDataSources:[]});
+    if(!result.ref&&!result.kernelId)throw Error("Kaggle did not confirm tempo notebook");
+    return reply({job,slug:newSlug,directStop:Boolean(bucket),status:"submitted",compute:"CPU"},202);
   }
   if(url.pathname==="/generate"&&req.method==="POST"){
     if(!env.KAGGLE_DATASET||!/^[-a-zA-Z0-9_]+\/[-a-zA-Z0-9_]+$/.test(env.KAGGLE_DATASET))return reply({error:"Configure KAGGLE_DATASET first"},503);
