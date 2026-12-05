@@ -68,6 +68,17 @@ class TempoTests(unittest.TestCase):
                         self.assertAlmostEqual(freq,expected,delta=3)
                     self.assertTrue(np.isfinite(data).all())
                     self.assertLess(float(np.max(np.abs(data[-1]))),1e-6)
+            for suffix in (".wav", ".m4a", ".mp3"):
+                out = root / ("muted"+suffix)
+                render_stems(sources, out, {"piano":1.25}, {"piano":-60}, True)
+                raw = subprocess.check_output(["ffmpeg","-v","error","-i",str(out),"-f","f32le","-"])
+                data = np.frombuffer(raw,dtype="<f4").reshape(-1,2)
+                self.assertAlmostEqual(len(data)/rate,8,delta=.1)
+                self.assertLess(float(np.max(np.abs(data[:,0]))),.005)
+                self.assertGreater(float(np.max(np.abs(data[:,1]))),.08)
+            with self.assertRaises(ValueError):
+                render_stems(sources,root/"silent.wav",gains={"piano":-60,"nature_forest":-60})
+            self.assertFalse((root/"silent.wav").exists())
             self.assertEqual(hashes,{k:hashlib.sha256(p.read_bytes()).digest() for k,p in sources.items()})
             with self.assertRaises(ValueError):
                 render_stems(sources, root/"bad.wav", {"missing":1.2})
