@@ -258,7 +258,7 @@ async function openCatalogueAudio(slug){
    for(const [suffix,label] of [["licences.json","Download licence report"],["completed.json","Download quality report"]]){
     row.append(action(label,async()=>{const name=f.name.replace(/music\.[^.]+$/,suffix);const r=await fetch(API+"/file"+query(name),{headers:{Authorization:"Bearer "+key}});if(!r.ok)throw Error("Report unavailable (HTTP "+r.status+")");const data=await r.json();if(current())saveBlob(new Blob([JSON.stringify(data,null,2)],{type:"application/json"}),slug+"-"+name.split("/").pop())}));
    }
-   row.append(player,status);panel.append(row);
+   row.append(player,status);mountSpeedPreview(row,player);panel.append(row);
   }
  }catch(e){if(current())message.textContent=e.message}
 }
@@ -509,6 +509,21 @@ function mountStemEditor(row,slug,files,canRegenerate=false){
   }catch(e){stop();await ctx?.close().catch(()=>{});tracks=[];status.textContent=e.message;load.disabled=false}
  };
 }
+// Native pitch-preserving preview; original downloadable file is unchanged.
+function mountSpeedPreview(container, player){
+ const label=document.createElement("label"), slider=document.createElement("input"), value=document.createElement("output");
+ label.textContent="Preview speed (original pitch) ";
+ slider.type="range";slider.min="0.5";slider.max="1.5";slider.step="0.05";slider.value="1";
+ slider.setAttribute("aria-label","Playback speed");
+ value.textContent="1.00×";slider.disabled=true;
+ const supported="preservesPitch" in player || "webkitPreservesPitch" in player;
+ const update=()=>{if("preservesPitch" in player)player.preservesPitch=true;if("webkitPreservesPitch" in player)player.webkitPreservesPitch=true;player.playbackRate=Number(slider.value);value.textContent=Number(slider.value).toFixed(2)+"×";};
+ player.addEventListener("loadedmetadata",()=>{slider.disabled=!supported;if(supported)update()});
+ player.addEventListener("emptied",()=>{slider.disabled=true});
+ slider.addEventListener("input",update);
+ label.append(slider,value);container.append(label);
+ if(!supported){const hint=document.createElement("small");hint.textContent="Pitch-preserving preview is not supported in this browser.";container.append(hint);}
+}
 async function addFile(slug,name,files=[]){
  const row=document.createElement("article");row.className="v9-result";
  const h=document.createElement("h3"),meta=document.createElement("p"),player=document.createElement("audio"),download=document.createElement("button"),message=document.createElement("p"),retry=document.createElement("button");
@@ -521,7 +536,7 @@ async function addFile(slug,name,files=[]){
  download.type="button";download.textContent="Download music";download.className="v9-download";
  message.textContent="Preparing your music…";message.setAttribute("role","status");
  retry.type="button";retry.className="v9-secondary";retry.textContent="Retry audio";retry.hidden=true;
- row.append(h,meta,message,player,download,retry);
+ row.append(h,meta,message,player,download,retry);mountSpeedPreview(row,player);
  if(saved?.preview&&["fast","studio"].includes(saved.requestSettings?.engine)&&saved.requestSettings?.seed&&saved.requestSettings?.instruments?.length){const select=document.createElement("button");select.type="button";select.className="v9-secondary";select.textContent="Use this preview’s musical identity";select.onclick=()=>{if(busy||submitting||pendingSlug){message.textContent="Finish the active production first.";return}restoreSettings({...saved.requestSettings,seed_variation:Number(name.match(/variation_(\d+)/)?.[1]||1)});message.textContent="Selected variation restored. Choose a longer duration; the arrangement will evolve, not reproduce the exact preview audio.";};row.append(select);}
 
  if(saved?.preview&&saved.seconds===60&&saved.requestSettings&&/\.(wav|flac)$/i.test(name)){
