@@ -23,6 +23,7 @@ function validate(r){
  if(!["standard","a432","c528"].includes(out.tuning))throw Error("Invalid tuning");
  if(!["independent","thematic"].includes(out.composition))throw Error("Invalid composition style");
  if(!["aria","fast","studio"].includes(out.engine))throw Error("Invalid composition engine");
+ if(r.bpm!==undefined&&r.bpm!==null){if(!Number.isInteger(r.bpm)||r.bpm<30||r.bpm>140||!["fast","studio"].includes(out.engine)||!out.instruments?.length||r.extension||r.regenerate)throw Error("Custom BPM requires manual Fast/Studio instruments, 30–140 BPM, no extension or regeneration");out.bpm=r.bpm;}
  const natureOnly=Array.isArray(out.instruments)&&out.instruments.length===0&&nature.includes(out.nature)&&out.nature!=="none";
  if(out.seconds>900&&!natureOnly&&out.engine==="aria")throw Error("Aria supports up to 15 minutes.");
  if(typeof out.seed!=="string"||(out.seed&&(!["fast","studio"].includes(out.engine)||natureOnly||!Array.isArray(out.instruments)||!out.instruments.length||!/^[A-Za-z0-9]{1,48}$/.test(out.seed))))throw Error("Seed requires manual Fast Acoustic instruments and 1–48 ASCII letters or digits");
