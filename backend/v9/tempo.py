@@ -66,6 +66,9 @@ def render_stems(stems, destination, speeds=None, gains=None, keep_duration=Fals
     with tempfile.TemporaryDirectory(dir=destination.parent) as directory:
         temp = Path(directory)
         for j, (name, path) in enumerate(stems.items()):
+            # -60 dB is the editor mute sentinel, not a quiet residual signal.
+            if gains.get(name, 0) == -60:
+                continue
             speed = speeds.get(name, 1)
             if speed != 1:
                 stretched = temp / f"stem_{j}.wav"
