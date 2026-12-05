@@ -23,7 +23,7 @@ def render(source, destination, speed=1.0):
         raise RuntimeError("FFmpeg with Rubber Band is required")
     with tempfile.TemporaryDirectory(dir=destination.parent) as directory:
         temp = Path(directory) / destination.name
-        af = f"rubberband=tempo={speed:.8f}:pitch=1:pitchq=quality:channels=together,alimiter=limit=0.89:level=false:latency=true"
+        af = f"rubberband=tempo={speed:.8f}:pitch=1:transients=smooth:detector=soft:phase=laminar:window=long:smoothing=on:pitchq=quality:channels=together,alimiter=limit=0.89:level=false:latency=true"
         subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-i", str(source), "-map", "0:a:0", "-af", af, *CODECS[destination.suffix.lower()], str(temp)], check=True)
         # Exclusive hard link prevents concurrent writers replacing an existing variation.
         destination.hardlink_to(temp)
