@@ -29,7 +29,7 @@ if regen is not None:
     original_report=json.loads(regen_score.with_name(prefix+"completed.json").read_text())
     original_licences=json.loads(regen_score.with_name(prefix+"licences.json").read_text())
     if original_report.get("seconds")!=r["seconds"] or original_report.get("quality",{}).get("status") not in ("technical_checks_passed","stem_regeneration_verified"):raise RuntimeError("Original score duration or validation mismatch")
-    originals={name:regen_score.with_name(prefix+"stem_"+name+".flac") for name in allowed|{"clarinet","oboe","bassoon","nature_rain","nature_river","nature_ocean","nature_forest"}}
+    originals={name:regen_score.with_name(prefix+"stem_"+name+".flac") for name in allowed|{"clarinet","oboe","bassoon","nylon_guitar","nature_rain","nature_river","nature_ocean","nature_forest"}}
     originals={k:v for k,v in originals.items() if v.is_file()}
     if regen["instrument"] not in originals:raise RuntimeError("Selected original stem missing")
     r["engine"]="fast"
@@ -59,8 +59,10 @@ print("AURALUNA STAGE: restoring acoustic assets",flush=True)
 inputs=Path("/kaggle/input")
 # Restore only assets needed by this request. Keep all attribution records.
 woodwinds=set(r["instruments"])&{"clarinet","oboe","bassoon"}
+guitar="nylon_guitar" in r["instruments"]
 categories=["licenses"]
-if r["instruments"]:categories.extend("instruments/"+name for name in r["instruments"] if name not in woodwinds)
+if guitar:categories.append("instruments/grand_piano")
+if r["instruments"]:categories.extend("instruments/"+name for name in r["instruments"] if name not in woodwinds and name!="nylon_guitar")
 categories.extend("nature/"+name for name in r.get("nature_layers",{}))
 if not nature_only and not fast:categories.append("models/model.safetensors")
 required=tuple(categories)
@@ -120,7 +122,7 @@ print("Using asset root:",source,flush=True)
 for name in ("instruments","nature","licenses","models"):
     target=root/name
     if not target.exists():
-        if woodwinds and name in ("instruments","licenses"):
+        if (woodwinds or guitar) and name in ("instruments","licenses"):
             target.mkdir(parents=True,exist_ok=True)
             if (source/name).exists():
                 for child in (source/name).iterdir():(target/child.name).symlink_to(child,target_is_directory=child.is_dir())
@@ -143,6 +145,9 @@ if nature_only:
     print("PERF nature-only: skipped Aria, model setup and FluidSynth",flush=True)
 else:
     subprocess.run([sys.executable,str(engine/"bootstrap.py")]+(["--acoustic-only"] if fast else []),check=True)
+if guitar:
+    from guitar_bank import install as install_guitar
+    install_guitar(root)
 if woodwinds:
     from woodwind_bank import install
     install(root,woodwinds)
