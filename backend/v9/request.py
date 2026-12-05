@@ -82,9 +82,14 @@ def normalize(r):
     if seed_variation!=1 and (not seed or variations!=1):raise ValueError("Selected seed variation requires one output and a fixed seed")
     mastering=r.get("mastering","original")
     if mastering not in ("original","sleep","spa","youtube"):raise ValueError("Invalid mastering profile")
-    return dict(mastering=mastering,seed_variation=seed_variation,seed=seed,aac_mode=aac_mode,tuning=tuning,composition=composition,engine=engine,preset=preset,instruments=instruments,nature=nature,nature_layers=layers,seconds=seconds,variations=variations,format=fmt,job=job,gains=gains)
+    bpm=r.get("bpm")
+    if bpm is not None:
+        bpm=integer("bpm",bpm,30,140)
+        if engine not in ("fast","studio") or not instruments:raise ValueError("Custom BPM requires Fast or Studio instruments")
+        if r.get("extension") or r.get("regenerate"):raise ValueError("Custom BPM is not supported for extension or regeneration")
+    return dict(bpm=bpm,mastering=mastering,seed_variation=seed_variation,seed=seed,aac_mode=aac_mode,tuning=tuning,composition=composition,engine=engine,preset=preset,instruments=instruments,nature=nature,nature_layers=layers,seconds=seconds,variations=variations,format=fmt,job=job,gains=gains)
 def command(r,budget):
-    return [sys.executable,str(Path(__file__).with_name("produce.py")),"--preset",r["preset"],"--instruments",",".join(r["instruments"]),"--nature",r["nature"],"--nature-layers",json.dumps(r["nature_layers"],separators=(",",":")),"--seconds",str(r["seconds"]),"--variations",str(r["variations"]),"--format",r["format"],"--job",r["job"],"--gains",json.dumps(r["gains"],separators=(",",":")),"--max-sections",str(budget),"--engine",r.get("engine","aria"),"--composition",r.get("composition","independent"),"--tuning",r.get("tuning","standard"),"--aac-mode",r.get("aac_mode","premium"),"--seed",r.get("seed",""),"--seed-variation",str(r.get("seed_variation",1)),"--mastering",r.get("mastering","original")]
+    return [sys.executable,str(Path(__file__).with_name("produce.py")),"--preset",r["preset"],"--instruments",",".join(r["instruments"]),"--nature",r["nature"],"--nature-layers",json.dumps(r["nature_layers"],separators=(",",":")),"--seconds",str(r["seconds"]),"--variations",str(r["variations"]),"--format",r["format"],"--job",r["job"],"--gains",json.dumps(r["gains"],separators=(",",":")),"--max-sections",str(budget),"--engine",r.get("engine","aria"),"--composition",r.get("composition","independent"),"--tuning",r.get("tuning","standard"),"--aac-mode",r.get("aac_mode","premium"),"--seed",r.get("seed",""),"--seed-variation",str(r.get("seed_variation",1)),"--mastering",r.get("mastering","original")]+(["--bpm",str(r["bpm"])] if r.get("bpm") is not None else [])
 if __name__=="__main__":
     p=argparse.ArgumentParser()
     p.add_argument("request",type=Path)
