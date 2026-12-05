@@ -60,6 +60,10 @@ p.add_argument("--engine",choices=["aria","fast","studio"],default="aria")
 p.add_argument("--midi-only",action="store_true",help="Skip unused preview rendering during production")
 p.add_argument("--rain",action="store_true")
 a=p.parse_args()
+bpm=os.environ.get('AURALUNA_BPM')
+if bpm is not None:
+    bpm=int(bpm)
+    if not 30<=bpm<=140 or a.engine not in ('fast','studio'):p.error('Custom BPM requires Fast or Studio and 30–140 BPM')
 if not 15<=a.seconds<=(120 if a.engine in ("fast","studio") else 60):p.error("Unsupported composition section duration")
 root=Path(os.environ.get("AURALUNA_ROOT","/kaggle/working/Auraluna-V9"))
 out=root/"productions"/uuid.uuid4().hex[:12]
@@ -82,10 +86,12 @@ if a.engine=="studio":
     phrase_style=int(theme.integers(0,4))
     melody_center=int(theme.choice([65,69,72,76]))
     beat=float(theme.uniform(.83,.94) if a.mood=="study_focus" else theme.uniform(1.55,1.95) if minor else theme.uniform(1.13,1.55))
-    bars=max(2,round(a.seconds/(beat*4)))
+    if bpm is not None:beat=60/bpm
+    bars=max(1,math.ceil(a.seconds/(beat*4))) if bpm is not None else max(2,round(a.seconds/(beat*4)))
     weights=np.array([1+.012*math.sin(i*.7)+float(rng.uniform(-.01,.01)) if a.mood=="study_focus" else 1+.045*math.sin(i*.7)+float(rng.uniform(-.025,.025)) for i in range(bars)])
-    edges=np.concatenate(([0.],np.cumsum(weights/weights.sum()*a.seconds)))
-    midi=pretty_midi.PrettyMIDI()
+    edges=np.concatenate(([0.],np.cumsum(weights/weights.sum()*a.seconds))) if bpm is None else np.minimum(a.seconds,np.arange(bars+1)*beat*4)
+    edges[-1]=a.seconds
+    midi=pretty_midi.PrettyMIDI(initial_tempo=bpm or 120)
     track=pretty_midi.Instrument(0)
     track.name="Studio Premium harmonic score"
     previous=[key+12,key+16,key+19];last=key+19
@@ -151,9 +157,10 @@ if a.engine=="fast":
     progressions=[[0,5,3,0],[0,3,1,0],[0,2,3,5],[0,3,4,0],[5,3,0,2],[0,4,5,3],[0,2,5,4],[0,1,3,0],[3,0,2,5],[0,5,1,4],[0,3,5,2],[0,4,2,3]]
     roots=progressions[(int(theme.integers(len(progressions)))+(section//2 if thematic else 0))%len(progressions)]
     beat=float(theme.uniform(.83,.94) if a.mood=="study_focus" else theme.uniform(1.05,1.28) if a.mood=="luxury_spa" else theme.uniform(1.35,1.75))
+    if bpm is not None:beat=60/bpm
     motif=theme.integers(0,3,size=int(theme.integers(5,10)))
     phrase_style=int(theme.integers(0,4))
-    midi=pretty_midi.PrettyMIDI()
+    midi=pretty_midi.PrettyMIDI(initial_tempo=bpm or 120)
     track=pretty_midi.Instrument(0)
     previous=key+12
     def note(p,t,d,v):
