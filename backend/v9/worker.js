@@ -50,6 +50,29 @@ async function composePlan(env, request){
  if(!env.AI)throw Error("Workers AI binding AI is missing");
  const allowed=instruments.filter(x=>!["clarinet","oboe","bassoon","nylon_guitar"].includes(x)||request.seconds*request.variations<=180);
  const sleep=/\b(?:deep sleep|sleep|insomnia|bedtime)\b/i.test(request.prompt);
+ // Conservative literal constraints: only unambiguous exclusion clauses.
+ // Do not treat all mentions of an instrument as positive requests.
+ const lexicon={felt_piano:"felt piano",grand_piano:"grand piano",singing_bowls:"singing bowls?",bansuri:"bansuri",harp:"harp",flute:"flute",cello:"cello",handpan:"handpan",clarinet:"clarinet",oboe:"oboe",bassoon:"bassoon",nylon_guitar:"nylon(?: string)? guitar",rain:"rain",river:"river",ocean:"ocean",forest:"forest"};
+ const promptText=request.prompt.toLowerCase();
+ const excluded=new Set(),required=new Set();
+ const exclusions=[...promptText.matchAll(/(?:^|[.!?;\n])\s*(?:no|without|exclude|avoid)\s+([^.!?;\n]+)/g)].map(m=>m[1]);
+ for(const [name,pattern] of Object.entries(lexicon)){
+  if(exclusions.some(clause=>new RegExp("\\b"+pattern+"\\b","i").test(clause)))excluded.add(name);
+ }
+ // Only enforce positive names from clear use/using/with clauses. Ambiguous
+ // mentions are left to the composer, not silently treated as hard constraints.
+ const positive=promptText.split(/[.!?;\n]/).filter(x=>!/^\s*(?:no|without|exclude|avoid)\b/.test(x)).map(x=>x.split(/\b(?:without|excluding|but no|avoid|exclude)\b/)[0]);
+ for(const [name,pattern] of Object.entries(lexicon)){
+  if(!excluded.has(name)&&positive.some(clause=>new RegExp("\\b(?:using|use|with|featuring)\\b[^.!?;]*\\b"+pattern+"\\b","i").test(clause)))required.add(name);
+ }
+ const allNature=/\b(?:no|without)\s+(?:any\s+)?(?:nature sounds?|ambien(?:ce|t sounds?)|background sounds?)\b/i.test(promptText);
+ if(allNature)for(const x of nature.slice(1))excluded.add(x);
+ const explicitBpm=[...promptText.matchAll(/\b(\d{2,3})\s*bpm\b/g)].map(m=>Number(m[1]));
+ const exactBpm=explicitBpm.length===1&&!/\b(?:about|around|approximately|between|range|under|over)\s+\d/i.test(promptText)&&!/\d\s*[-–]\s*\d/.test(promptText)?explicitBpm[0]:null;
+ if(exactBpm!==null&&(exactBpm<30||exactBpm>140))throw Error("Requested BPM is outside the supported 30–140 range.");
+ for(const x of required){if(excluded.has(x))throw Error("Conflicting prompt constraints: "+x);if(instruments.includes(x)&&!allowed.includes(x))throw Error("Requested instrument unavailable for this duration: "+x);}
+ const promptConstraints={required:[...required],excluded:[...excluded],exactBpm,scope:"Conservative literal English constraints; not complete natural-language understanding"};
+
  const topic=sleep?"sleep insomnia relaxation":/focus|study|productivity/i.test(request.prompt)?"attention concentration cognitive performance":/meditat|yoga|spa|relax/i.test(request.prompt)?"meditation relaxation anxiety": "instrumental music emotion tempo";
  const query='(music OR musical) AND ('+topic.split(" ").join(" OR ")+') AND (tempo OR listening OR rhythm OR intervention)';
  const url=new URL("https://www.ebi.ac.uk/europepmc/webservices/rest/search");
@@ -122,13 +145,18 @@ async function composePlan(env, request){
    if(!ints(plan.motif,5,10,0,6))errors.push("motif 5-10 integers 0-6");
    if(!Number.isInteger(plan.density)||plan.density<1||plan.density>4)errors.push("density integer 1-4");
    if(!presets.includes(plan.preset))errors.push("preset must match allowed ID");
+   const plannedSources=new Set([...(Array.isArray(plan.instruments)?plan.instruments:[]),...Object.keys(plan.nature_layers||{})]);
+   for(const x of required)if(!plannedSources.has(x))errors.push("Missing explicitly requested source: "+x);
+   for(const x of excluded)if(plannedSources.has(x))errors.push("Forbidden source selected: "+x);
+   if(exactBpm!==null&&plan.bpm!==exactBpm)errors.push("Explicit tempo must be "+exactBpm+" BPM");
+
   }
   if(!errors.length)break;
   if(attempt===0){messages.push({role:"assistant",content:JSON.stringify(plan??{}).slice(0,3500)},{role:"user",content:"Correct these validation errors while preserving my original instructions: "+errors.join("; ")+". Return the complete corrected JSON object only."});}
  }
  if(errors.length)throw Error("AI musical plan failed validation after one repair attempt: "+errors.join("; ").slice(0,550)+"; no Kaggle job submitted");
  const tuning=/\b432\s*hz\b/i.test(request.prompt)?"a432":/\b528\s*hz\b/i.test(request.prompt)?"c528":"standard";
- return {tuning,mastering:sleep?"sleep":(["original","spa","youtube"].includes(plan.mastering)?plan.mastering:"original"),instruments:plan.instruments,nature_layers:plan.nature_layers,nature:Object.keys(plan.nature_layers)[0]||"none",bpm:plan.bpm,preset:plan.preset,score:{tonic:plan.tonic,mode:plan.mode,progression:plan.progression,motif:plan.motif,density:sleep?Math.min(2,plan.density):plan.density,research:evidence,researchMode:researchMode+"; "+webSearch,researchQuery:query,researchProviders:providers,planCorrections:corrections,retrievedAt:new Date().toISOString(),playbackSpeed:1}};
+ return {tuning,mastering:sleep?"sleep":(["original","spa","youtube"].includes(plan.mastering)?plan.mastering:"original"),instruments:plan.instruments,nature_layers:plan.nature_layers,nature:Object.keys(plan.nature_layers)[0]||"none",bpm:plan.bpm,preset:plan.preset,score:{tonic:plan.tonic,mode:plan.mode,progression:plan.progression,motif:plan.motif,density:sleep?Math.min(2,plan.density):plan.density,research:evidence,researchMode:researchMode+"; "+webSearch,researchQuery:query,researchProviders:providers,planCorrections:corrections,promptConstraints,retrievedAt:new Date().toISOString(),playbackSpeed:1}};
 }
 // Kaggle output links can use Kaggle download gateways or Google storage.
 function trustedOutput(value){
