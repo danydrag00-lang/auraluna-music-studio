@@ -101,11 +101,26 @@ if "flute" in parts and style in ("morning_flute","garden_flute","moonlit_flute"
     tonic=int(os.environ.get("AURALUNA_TONIC","50"))+12
     parts["flute"]=[note(*event) for event in melody(style,a.seconds,tonic,rng)]
 
+# Sleep arrangements reserve the bass register for the supporting bowed voice.
+if a.mood=="deep_sleep" and os.environ.get("AURALUNA_REGENERATE")!="1":
+    if "cello" in parts or "bassoon" in parts:
+        for name in ("felt_piano","grand_piano"):
+            if name in parts:
+                for n in parts[name]:
+                    while n.pitch<55:n.pitch+=12
+    # Leave genuine spaces between sustained responses; retain the melody.
+    for name in ("cello","bassoon","flute","clarinet","oboe"):
+        if name in parts:
+            for n in parts[name]:
+                n.end=min(n.end,n.start+2.8)
+
 @lru_cache(maxsize=48)
 def load(path):
     x,s=sf.read(path,dtype="float32",always_2d=True)
     if s!=SR:
         g=math.gcd(s,SR); x=resample_poly(x,SR//g,s//g,axis=0).astype(np.float32)
+    if not np.isfinite(x).all():raise RuntimeError("Invalid source recording: "+path)
+    x=x-np.mean(x,axis=0,dtype=np.float64).astype(np.float32)
     return x
 def stereo(x):
     return np.repeat(x,2,axis=1) if x.shape[1]==1 else x[:,:2]
@@ -182,6 +197,25 @@ def place(x,name):
     pan=positions[name]
     x[:,0]*=math.sqrt(1-pan);x[:,1]*=math.sqrt(1+pan)
     return x
+track_quality={}
+def clean_track(x,name):
+    if not np.isfinite(x).all():raise RuntimeError("Non-finite track: "+name)
+    energy=float(np.mean(x*x,dtype=np.float64))
+    # Remove DC and subsonic rumble without cutting musical bass fundamentals.
+    x=sosfilt(butter(2,22,fs=SR,btype="highpass",output="sos"),x,axis=0).astype(np.float32)
+    band=sosfilt(butter(2,[200,500],fs=SR,btype="bandpass",output="sos"),x,axis=0)
+    fraction=float(np.mean(band*band,dtype=np.float64))/max(float(np.mean(x*x,dtype=np.float64)),1e-12)
+    cut=0.
+    if a.mood=="deep_sleep" and len(names)>1 and name not in ("cello","bassoon","singing_bowls"):
+        cut=min(2.5,max(0.,10*math.log10(max(fraction,1e-12)/.42)))
+        x=(x-(1-10**(-cut/20))*band).astype(np.float32)
+    # Short boundary fades prevent discontinuities in rendered sections.
+    fade=min(int(.025*SR),len(x)//2)
+    if fade:
+        w=(.5-.5*np.cos(np.linspace(0,np.pi,fade,dtype=np.float32)))[:,None]
+        x[:fade]*=w;x[-fade:]*=w[::-1]
+    track_quality[name]={"input_rms_dbfs":10*math.log10(max(energy,1e-12)),"low_mid_fraction_estimate":fraction,"low_mid_cut_db":cut,"peak_dbfs":20*math.log10(max(float(np.max(np.abs(x))),1e-12)),"scope":"DC/rumble, tonal balance and boundaries; not broadband denoising"}
+    return x
 for name,ns in parts.items():
     if name in ("bansuri","singing_bowls"):
         candidates=sorted((root/"instruments"/name).rglob("*.wav"))
@@ -230,7 +264,7 @@ for name,ns in parts.items():
                 if fade:segment[-fade:]*=np.linspace(1,0,fade)[:,None]
                 x[start:start+len(segment)]+=segment
             report[name]=len(starts)
-        x=place(balance(x,levels[name])*10**(gains.get(name,0)/20),name)
+        x=place(balance(clean_track(x,name),levels[name])*10**(gains.get(name,0)/20),name)
         if os.environ.get("AURALUNA_STEMS")=="1":sf.write(out/("stem_"+name+".flac"),x,SR,subtype="PCM_24")
         mix+=x
         continue
@@ -239,7 +273,7 @@ for name,ns in parts.items():
         from woodwind_bank import render
         x=render(root,name,ns,frames,rng)
     else:x=felt(ns) if name=="felt_piano" else acoustic(name,ns) if name in ("flute","cello") else font_render(name,ns)
-    x=balance(x,levels[name])*10**(gains.get(name,0)/20)
+    x=balance(clean_track(x,name),levels[name])*10**(gains.get(name,0)/20)
     x=place(x,name)
     if os.environ.get("AURALUNA_STEMS")=="1":sf.write(out/("stem_"+name+".flac"),x,SR,subtype="PCM_24")
     mix+=x
@@ -251,7 +285,7 @@ ir=room_rng.normal(size=(len(ir_t),2))*np.exp(-ir_t/(.45 if a.mood=="deep_sleep"
 ir[:int(.018*SR)]=0
 ir=sosfilt(butter(2,4200,fs=SR,output="sos"),ir,axis=0)
 ir/=np.sqrt(np.sum(ir*ir,axis=0))
-for c in range(2):mix[:,c]+=.09*fftconvolve(mix[:,c],ir[:,c].astype(np.float32),mode="full")[:frames]
+for c in range(2):mix[:,c]+=(.025 if a.mood=="deep_sleep" else .06)*fftconvolve(mix[:,c],ir[:,c].astype(np.float32),mode="full")[:frames]
 mix=sosfilt(butter(2,25,fs=SR,btype="highpass",output="sos"),mix,axis=0).astype(np.float32)
 mix=balance(mix,-30 if a.mood=="deep_sleep" else -28,4)
 if a.nature!="none":
@@ -284,6 +318,6 @@ for p in (root/"licenses").glob("*.json"):
     d=json.loads(p.read_text())
     if p.stem in report or d.get("category","").removeprefix("instruments/") in report or (a.nature!="none" and d.get("category")=="nature/"+a.nature):licences.append(d)
 (out/"licences.json").write_text(json.dumps(licences,indent=2))
-(out/"report.json").write_text(json.dumps({"source":str(src),"seconds":a.seconds,"notes":report,"nature":a.nature,"rms_dbfs":20*np.log10(max(1e-12,float(np.sqrt(np.mean(mix*mix))))),"peak_dbfs":20*np.log10(max(1e-12,float(np.max(np.abs(mix))))),"tuning":"VSCO sustained samples assumed +12 semitones from prior audit; verify current library","licence_note":"Source records only; review attribution and model output rights."},indent=2))
+(out/"report.json").write_text(json.dumps({"source":str(src),"seconds":a.seconds,"notes":report,"track_quality":track_quality,"nature":a.nature,"rms_dbfs":20*np.log10(max(1e-12,float(np.sqrt(np.mean(mix*mix))))),"peak_dbfs":20*np.log10(max(1e-12,float(np.max(np.abs(mix))))),"tuning":"VSCO sustained samples assumed +12 semitones from prior audit; verify current library","licence_note":"Source records only; review attribution and model output rights."},indent=2))
 print("ENSEMBLE READY:",out/("ensemble.flac" if a.section else "ensemble.mp3"))
 print((out/"report.json").read_text())
