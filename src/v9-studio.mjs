@@ -687,6 +687,21 @@ function addReports(slug,files){
      if(release?.failures?.length)field("Release failures",release.failures.join("; "));
      const reviews=Object.values(q.render_review||{});
      if(reviews.length)field("Rendered section review",reviews.map(x=>x.status+" · attempt "+x.attempt).join("; "));
+     const expressions=reviews.map(x=>x.musical_expression).filter(Boolean);
+     if(expressions.length){
+      field("Performed note density",number(Math.max(...expressions.map(x=>x.notes_per_second))," notes/s maximum section"));
+      field("Maximum simultaneous notes",Math.max(...expressions.map(x=>x.maximum_simultaneous_notes)));
+      field("Crowded voicing duration",number(100*Math.max(...expressions.map(x=>x.crowded_voicing_fraction)),"% maximum section"));
+     }
+     const alignment=reviews.map(x=>x.plan_alignment).filter(Boolean);
+     if(alignment.length){
+      field("Composition plan alignment","MIDI and renderer manifest checked");
+      field("Planned tempo",alignment[0].tempo_bpm==null?"Automatic":alignment[0].tempo_bpm+" BPM");
+      field("Planned tonality","MIDI tonic "+alignment[0].tonic_midi+" · "+alignment[0].mode);
+      const off=alignment.map(x=>x.out_of_scale_duration_fraction).filter(Number.isFinite);
+      if(off.length)field("Off-scale note duration",number(100*Math.max(...off),"% maximum section"));
+     }
+
      const diagnostics=Object.values(q.individual_track_diagnostics||{}).flatMap(x=>Object.entries(x));
      if(diagnostics.length)field("Instrument restoration",diagnostics.map(([name,m])=>name+": "+(m.restoration?.status||"not recorded")).join("; "));
      if(q.source_licence_policy)field("Source licence check",q.source_licence_policy.status+" · "+q.source_licence_policy.policy);
