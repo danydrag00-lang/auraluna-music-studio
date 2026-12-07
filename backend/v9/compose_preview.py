@@ -78,11 +78,15 @@ if a.engine=="studio":
     sections=max(1,int(os.environ.get("AURALUNA_SECTIONS","1")))
     thematic=os.environ.get("AURALUNA_COMPOSITION","independent")=="thematic"
     theme=np.random.default_rng(int(os.environ.get("AURALUNA_MOTIF_SEED","1")))
-    minor=a.mood=="deep_sleep"
+    ai_score=json.loads(os.environ["AURALUNA_AI_SCORE"]) if "AURALUNA_AI_SCORE" in os.environ else None
+    minor=ai_score["mode"]=="minor" if ai_score else a.mood=="deep_sleep"
     scale=[0,2,3,5,7,8,10] if minor else [0,2,4,5,7,9,11]
     progressions=[(0,5,3,0,2,3,4,0),(0,2,5,3,0,5,4,0),(0,3,5,2,3,1,4,0),(0,5,0,3,2,5,4,0),(0,2,3,5,3,1,4,0),(0,4,5,2,0,3,1,0),(0,1,5,3,2,5,4,0),(0,3,1,5,2,0,4,0),(0,5,2,4,3,0,1,0),(0,2,0,4,5,3,4,0),(0,3,0,5,1,2,4,0),(0,4,2,5,0,1,3,0)]
     progression=progressions[int(theme.integers(len(progressions)))]
     motif=theme.integers(0,7,size=int(theme.integers(5,10)))
+    if ai_score:
+        progression=ai_score["progression"]
+        motif=ai_score["motif"]
     phrase_style=int(theme.integers(0,4))
     melody_center=int(theme.choice([65,69,72,76]))
     beat=float(theme.uniform(.83,.94) if a.mood=="study_focus" else theme.uniform(1.55,1.95) if minor else theme.uniform(1.13,1.55))
@@ -126,13 +130,14 @@ if a.engine=="studio":
             note(answer,t+length*.68,length*.26,34+3*arc)
         # Answer a melodic question in the second half of each four-bar phrase.
         density=int(rng.integers(1,3) if minor or a.mood=="study_focus" else rng.integers(2,5))
+        if ai_score:density=ai_score["density"]
         if i%4==3:density=1
         if i==bars-1:density=1
         patterns=((.20,.43,.65,.82),(.12,.32,.58,.80),(.28,.48,.67,.85),(.16,.38,.60,.76))
         for j,slot in enumerate(patterns[phrase_style][:density]):
             if j and rng.random()<(0.35 if minor else .15):continue
             motion=int(motif[(i+j)%len(motif)])
-            target=chord[motion%len(chord)] if i%4!=3 else degree
+            target=(motion if ai_score else chord[motion%len(chord)]) if i%4!=3 else degree
             # Diatonic passing tones resolve on the following chord tone.
             if not minor and j==1 and density>=3 and i%4!=3 and rng.random()<.5:target=(target+1)%7
             if i==bars-1:target=0
