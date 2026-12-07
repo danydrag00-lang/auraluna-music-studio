@@ -62,7 +62,7 @@ def seed_for(*parts):return int(hashlib.sha256(":".join(map(str,(creative_seed,*
 if not job_id.isalnum():p.error("Job ID must be alphanumeric")
 job=ROOT/"jobs"/job_id; job.mkdir(parents=True,exist_ok=True)
 manifest=job/"job.json"
-config={"quality_revision":37,"mastering":a.mastering,"seed_variation":a.seed_variation,"seed":creative_seed,"aac_mode":a.aac_mode,"tuning":a.tuning,"nature_layers":a.nature_layers,"composition":a.composition,"engine":a.engine,"preset":a.preset,"seconds":a.seconds,"format":a.format,"variations":a.variations}
+config={"quality_revision":38,"mastering":a.mastering,"seed_variation":a.seed_variation,"seed":creative_seed,"aac_mode":a.aac_mode,"tuning":a.tuning,"nature_layers":a.nature_layers,"composition":a.composition,"engine":a.engine,"preset":a.preset,"seconds":a.seconds,"format":a.format,"variations":a.variations}
 if a.bpm is not None:config['bpm']=a.bpm
 ai_score=json.loads(os.environ['AURALUNA_AI_SCORE']) if 'AURALUNA_AI_SCORE' in os.environ else None
 if ai_score is not None:config['ai_score']=ai_score
@@ -464,7 +464,8 @@ for v in range(1,a.variations+1):
         profiles=[""] if a.mastering!="sleep" or a.seconds<30 else [
             "",
             "acompressor=threshold=0.025:ratio=2:attack=120:release=1500:knee=4:detection=rms:link=maximum",
-            "acompressor=threshold=0.012:ratio=3:attack=100:release=1800:knee=4:detection=rms:link=maximum"]
+            "acompressor=threshold=0.012:ratio=3:attack=100:release=1800:knee=4:detection=rms:link=maximum",
+            "acompressor=threshold=0.009:ratio=3.5:attack=35:release=1800:knee=4:detection=rms:link=maximum"]
         accepted=False
         for profile_index,profile in enumerate(profiles):
             adjusted_lufs,adjusted_peak,_=measure_audio(intermediate,profile) if profile else (source_lufs,source_peak,source_range)
@@ -645,6 +646,7 @@ for v in range(1,a.variations+1):
         if not -26<=loud["integrated_lufs"]<=-17:failures.append("sleep loudness outside delivery tolerance")
         if loud.get("range_lu") is None:failures.append("loudness range unavailable")
         elif a.seconds>=30 and loud["range_lu"]>14:failures.append("excessive sleep loudness range")
+        elif a.seconds>=30 and loud["range_lu"]>8:quality["warnings"].append("Sleep loudness range exceeds preferred 8 LU target after bounded mastering revisions")
     if ai_score is not None and isinstance(ai_score.get("promptConstraints"),dict):
         constraints=ai_score["promptConstraints"]
         actual=set(quality["instrument_coverage"])|set(layers)
