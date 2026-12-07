@@ -62,7 +62,7 @@ def seed_for(*parts):return int(hashlib.sha256(":".join(map(str,(creative_seed,*
 if not job_id.isalnum():p.error("Job ID must be alphanumeric")
 job=ROOT/"jobs"/job_id; job.mkdir(parents=True,exist_ok=True)
 manifest=job/"job.json"
-config={"quality_revision":26,"mastering":a.mastering,"seed_variation":a.seed_variation,"seed":creative_seed,"aac_mode":a.aac_mode,"tuning":a.tuning,"nature_layers":a.nature_layers,"composition":a.composition,"engine":a.engine,"preset":a.preset,"seconds":a.seconds,"format":a.format,"variations":a.variations}
+config={"quality_revision":27,"mastering":a.mastering,"seed_variation":a.seed_variation,"seed":creative_seed,"aac_mode":a.aac_mode,"tuning":a.tuning,"nature_layers":a.nature_layers,"composition":a.composition,"engine":a.engine,"preset":a.preset,"seconds":a.seconds,"format":a.format,"variations":a.variations}
 if a.bpm is not None:config['bpm']=a.bpm
 ai_score=json.loads(os.environ['AURALUNA_AI_SCORE']) if 'AURALUNA_AI_SCORE' in os.environ else None
 if ai_score is not None:config['ai_score']=ai_score
@@ -223,6 +223,12 @@ for v in range(1,a.variations+1):
                     expected=set(instruments.split(","))
                     rendered=section_report.get("notes",{})
                     if any(not rendered.get(name,0) for name in expected):raise RuntimeError("Missing instrument in rendered section")
+                    track_quality=section_report.get("track_quality",{})
+                    if set(track_quality)!=expected:raise RuntimeError("Missing individual track diagnostics")
+                    for name,metrics in track_quality.items():
+                        if not all(isinstance(metrics.get(k),(int,float)) and math.isfinite(metrics[k]) for k in ("input_rms_dbfs","low_mid_fraction_estimate","low_mid_cut_db","peak_dbfs")):raise RuntimeError("Invalid acoustic diagnostics: "+name)
+                        if metrics["input_rms_dbfs"]<-85:raise RuntimeError("Near-silent instrument: "+name)
+                        if metrics["peak_dbfs"]>0:raise RuntimeError("Overloaded instrument: "+name)
                     source=ensemble/"ensemble.flac"
                     if not valid(source,section_seconds*SR):raise RuntimeError("Invalid section")
                     if pitch_ratio!=1:
@@ -240,7 +246,7 @@ for v in range(1,a.variations+1):
                     for stem in ensemble.glob("stem_*.flac"):
                         if not valid(stem,section_seconds*SR):raise RuntimeError("Invalid acoustic stem")
                         shutil.copy2(stem,folder/stem.name)
-                    state["sections"][key]={"signature":signature,"fingerprint":fingerprint,"similarity":maximum,"instrument_events":rendered,"file":str(dest.relative_to(job))}
+                    state["sections"][key]={"signature":signature,"fingerprint":fingerprint,"similarity":maximum,"instrument_events":rendered,"track_quality":track_quality,"file":str(dest.relative_to(job))}
                     save();break
                 except (subprocess.CalledProcessError,RuntimeError,ValueError):
                     if attempt==2:raise
@@ -496,6 +502,7 @@ for v in range(1,a.variations+1):
     quality["audio_repetition"]={"method":"12-second log-spectral change cosine similarity","scan_stride_seconds":stride,"comparisons":comparisons,"max_similarity":max_similarity,"candidate_matches":len(matches),"examples":[{"first_seconds":a,"second_seconds":b,"similarity":round(score,4)} for score,a,b in matches[:5]],"scope":"Heuristic on final decoded audio; longer tracks use wider scan intervals, which can miss repetitions. Not proof of duplicate passages or artistic quality."}
     if matches and mood and a.composition=="independent":quality["warnings"].append("Audio analysis found similar spectral-change passages; listen at the reported timestamps.")
     quality["instrument_coverage"]={name:sum(int(x.get("instrument_events",{}).get(name,0)>0) for k,x in state["sections"].items() if k.startswith(f"{v}:")) for name in (instruments.split(",") if instruments else [])}
+    quality["individual_track_diagnostics"]={k:x.get("track_quality",{}) for k,x in state["sections"].items() if k.startswith(f"{v}:")}
     quality["recorded_layers"]={"bansuri":"original-pitch recorded excerpts; repetition possible" if instruments and "bansuri" in instruments.split(",") else None,"nature":"crossfaded recordings with varied starting phase and gentle level variation" if layers else None}
     quality["tuning"]={"mode":a.tuning,"pitch_ratio":pitch_ratio,"nominal_a4_hz":440*pitch_ratio if mood else None,"nominal_c5_hz":440*2**(3/12)*pitch_ratio if mood else None,"scope":"Instrument mix only; recorded sources may deviate from concert pitch. Nature sounds unchanged."}
     quality["export"]={"format":a.format,"codec":"AAC-LC" if a.format=="m4a" else a.format.upper(),"encoding_mode":("vbr" if a.aac_mode=="vbr" else "target_bitrate") if a.format=="m4a" else "standard","vbr_quality":1.5 if a.format=="m4a" and a.aac_mode=="vbr" else None,"target_kbps":(192 if a.aac_mode=="balanced" else 256) if a.format=="m4a" and a.aac_mode!="vbr" else 320 if a.format=="mp3" else None,"file_bytes":temp.stat().st_size,"average_file_kbps":temp.stat().st_size*8/(a.seconds*1000)}
