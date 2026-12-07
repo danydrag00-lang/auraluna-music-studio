@@ -685,6 +685,19 @@ function addReports(slug,files){
      field("Final release verification",release?.status==="verified"?"Quality verified · automated checks":release?.status==="rejected"?"Rejected":"Not verified under current release policy");
      field("Artistic listening",release?.artistic_listening||"Not recorded");
      if(release?.failures?.length)field("Release failures",release.failures.join("; "));
+     const opening=q.opening_arrangement;
+     if(opening?.enabled){
+      field("Opening lead instrument",opening.lead?.replaceAll("_"," ")||"Not recorded");
+      field("Gradual instrument entry",Object.entries(opening.delays||{}).map(([name,delay])=>name.replaceAll("_"," ")+": "+number(delay," s")).join("; "));
+     }
+     const openingAudio=q.opening_audio_review;
+     if(openingAudio&&openingAudio.status!=="not_applicable"){
+      field("Calm opening verification",openingAudio.status==="passed"?"Passed · measured opening peaks":"Review required");
+      field("Opening sample peak",number(openingAudio.opening_peak_dbfs," dBFS"));
+      field("Opening relative to main passage",number(openingAudio.relative_to_body_peak_db," dB"));
+      field("Automatic opening correction",number(openingAudio.correction_db," dB attenuation"));
+     }
+
      if(q.prompt_compliance){
       const pc=q.prompt_compliance;
       field("Explicit prompt compliance",pc.status==="passed"?"Passed · literal constraints":pc.status==="failed"?"Failed":"Unavailable");
