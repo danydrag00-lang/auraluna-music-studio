@@ -62,7 +62,7 @@ def seed_for(*parts):return int(hashlib.sha256(":".join(map(str,(creative_seed,*
 if not job_id.isalnum():p.error("Job ID must be alphanumeric")
 job=ROOT/"jobs"/job_id; job.mkdir(parents=True,exist_ok=True)
 manifest=job/"job.json"
-config={"quality_revision":30,"mastering":a.mastering,"seed_variation":a.seed_variation,"seed":creative_seed,"aac_mode":a.aac_mode,"tuning":a.tuning,"nature_layers":a.nature_layers,"composition":a.composition,"engine":a.engine,"preset":a.preset,"seconds":a.seconds,"format":a.format,"variations":a.variations}
+config={"quality_revision":31,"mastering":a.mastering,"seed_variation":a.seed_variation,"seed":creative_seed,"aac_mode":a.aac_mode,"tuning":a.tuning,"nature_layers":a.nature_layers,"composition":a.composition,"engine":a.engine,"preset":a.preset,"seconds":a.seconds,"format":a.format,"variations":a.variations}
 if a.bpm is not None:config['bpm']=a.bpm
 ai_score=json.loads(os.environ['AURALUNA_AI_SCORE']) if 'AURALUNA_AI_SCORE' in os.environ else None
 if ai_score is not None:config['ai_score']=ai_score
@@ -199,6 +199,7 @@ for v in range(1,a.variations+1):
             env.pop("AURALUNA_BPM",None)
             if a.bpm is not None:env["AURALUNA_BPM"]=str(a.bpm)
             if editable and count==1:env["AURALUNA_STEMS"]="1"
+            env.pop("AURALUNA_QUALITY_REVISION",None)
             for attempt in range(3):
                 env["AURALUNA_PERFORMANCE_SEED"]=str(seed_for(musical_v,i,attempt,"performance"))
                 try:
@@ -248,6 +249,24 @@ for v in range(1,a.variations+1):
                         if low_mid>.78 and len(expected)>1:concerns.append("congested register")
                         if high>.22:concerns.append("excessive upper-frequency energy")
                         if jumps>.18:concerns.append("abrupt dynamics")
+                    # Assess the performed arrangement, including accompaniment,
+                    # rather than only the original harmonic score.
+                    performed=pretty_midi.PrettyMIDI(str(ensemble/"ensemble.mid"))
+                    events=[n for track in performed.instruments for n in track.notes]
+                    velocity_spread=float(np.percentile([n.velocity for n in events],90)-np.percentile([n.velocity for n in events],10)) if events else None
+                    # Sweep simultaneous note boundaries; measure duration of
+                    # congested voicings without counting recorded ambience.
+                    boundaries=sorted([(n.start,1) for n in events]+[(n.end,-1) for n in events])
+                    previous=0.;voices=0;crowded=0.;maximum_voices=0
+                    for boundary,delta in boundaries:
+                        if voices>6:crowded+=max(0.,boundary-previous)
+                        voices+=delta
+                        maximum_voices=max(maximum_voices,voices)
+                        previous=boundary
+                    review["musical_expression"]={"midi_note_count":len(events),"notes_per_second":len(events)/section_seconds,"velocity_p90_p10":velocity_spread,"maximum_simultaneous_notes":maximum_voices,"crowded_voicing_fraction":crowded/section_seconds,"scope":"Rendered MIDI events only; recorded phrases excluded"}
+                    if mood=="deep_sleep" and events:
+                        if crowded/section_seconds>.45:concerns.append("excessive simultaneous note overlap")
+                        if velocity_spread>35:concerns.append("excessive note velocity variation")
                     review["concerns"]=concerns
                     if concerns and ai_score is not None and attempt<2:
                         # Preserve the user-selected sources and harmonic plan;
