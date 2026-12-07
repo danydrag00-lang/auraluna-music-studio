@@ -328,7 +328,7 @@ async function api(path,options={}){
  const r=await fetch(API+path,{cache:"no-store",...options,headers:{Authorization:"Bearer "+key,...options.headers}});
  const d=await r.json();if(!r.ok){const e=new Error(d.error||"Backend HTTP "+r.status);e.status=r.status;throw e;}return d;
 }
-function status(s){$("cloud-status").textContent=s}
+function status(s){$("cloud-status").textContent=s;const panel=$("connection-settings");if(panel){if(s.startsWith("Connected"))panel.open=false;else if(!key||s==="Connecting…")panel.open=true;}}
 function unlock(){if(submitting||pendingSlug){lock();return}busy=false;syncWorkflow();syncStopGeneration()}
 function release(slug){if(pendingSlug===slug)pendingSlug="";unlock()}
 const keyStorage="auraluna-v9-device-access";
