@@ -62,7 +62,7 @@ def seed_for(*parts):return int(hashlib.sha256(":".join(map(str,(creative_seed,*
 if not job_id.isalnum():p.error("Job ID must be alphanumeric")
 job=ROOT/"jobs"/job_id; job.mkdir(parents=True,exist_ok=True)
 manifest=job/"job.json"
-config={"quality_revision":31,"mastering":a.mastering,"seed_variation":a.seed_variation,"seed":creative_seed,"aac_mode":a.aac_mode,"tuning":a.tuning,"nature_layers":a.nature_layers,"composition":a.composition,"engine":a.engine,"preset":a.preset,"seconds":a.seconds,"format":a.format,"variations":a.variations}
+config={"quality_revision":32,"mastering":a.mastering,"seed_variation":a.seed_variation,"seed":creative_seed,"aac_mode":a.aac_mode,"tuning":a.tuning,"nature_layers":a.nature_layers,"composition":a.composition,"engine":a.engine,"preset":a.preset,"seconds":a.seconds,"format":a.format,"variations":a.variations}
 if a.bpm is not None:config['bpm']=a.bpm
 ai_score=json.loads(os.environ['AURALUNA_AI_SCORE']) if 'AURALUNA_AI_SCORE' in os.environ else None
 if ai_score is not None:config['ai_score']=ai_score
@@ -267,6 +267,13 @@ for v in range(1,a.variations+1):
                     if mood=="deep_sleep" and events:
                         if crowded/section_seconds>.45:concerns.append("excessive simultaneous note overlap")
                         if velocity_spread>35:concerns.append("excessive note velocity variation")
+                    if ai_score is not None:
+                        scale=(0,2,3,5,7,8,10) if ai_score["mode"]=="minor" else (0,2,4,5,7,9,11)
+                        pitch_classes={(ai_score["tonic"]+x)%12 for x in scale}
+                        duration=sum(n.end-n.start for n in events)
+                        outside=sum(n.end-n.start for n in events if n.pitch%12 not in pitch_classes)
+                        review["plan_alignment"]={"tonic_midi":ai_score["tonic"],"mode":ai_score["mode"],"out_of_scale_duration_fraction":outside/max(duration,1e-9) if events else None,"requested_instruments":sorted(expected),"rendered_instruments":sorted(rendered),"tempo_bpm":a.bpm,"scope":"MIDI pitch classes and renderer manifest; not acoustic pitch or natural-language interpretation"}
+                        if mood=="deep_sleep" and events and outside/max(duration,1e-9)>.15:concerns.append("excessive off-scale note duration")
                     review["concerns"]=concerns
                     if concerns and ai_score is not None and attempt<2:
                         # Preserve the user-selected sources and harmonic plan;
