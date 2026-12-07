@@ -114,6 +114,48 @@ if a.mood=="deep_sleep" and os.environ.get("AURALUNA_REGENERATE")!="1":
             for n in parts[name]:
                 n.end=min(n.end,n.start+2.8)
 
+# Introduce voices gradually on the opening section only. Do not restart
+# the intro on every section or alter a regenerated individual stem.
+intro_enabled=a.mood in ("deep_sleep","luxury_spa","meditation") and int(os.environ.get("AURALUNA_SECTION","0"))==0 and os.environ.get("AURALUNA_REGENERATE")!="1"
+lead=next((n for n in ("felt_piano","grand_piano","harp","nylon_guitar","flute","bansuri","clarinet","oboe","cello","bassoon","handpan","singing_bowls") if n in names),names[0])
+intro_delays={}
+if intro_enabled:
+    span=min(18.,a.seconds*.4)
+    order=[lead]+[n for n in names if n!=lead]
+    for index,name in enumerate(order):
+        delay=0. if index==0 else span*(.35+.65*(index-1)/max(1,len(order)-2))
+        intro_delays[name]=delay
+        ns=parts[name]
+        if not ns:continue
+        if name==lead:
+            # Single, gentle mid-register note rather than a bass chord attack.
+            opening=[n for n in ns if n.start<min(4.,span*.45)]
+            if opening:
+                first=min(opening,key=lambda n:(abs(n.pitch-65),n.start))
+                start=min(n.start for n in opening)
+                first.start=start;first.end=max(start+.05,min(first.end,start+2.5))
+                first.velocity=min(first.velocity,34)
+                parts[name]=[first]+[n for n in ns if n.start>=min(4.,span*.45)]
+        else:
+            remaining=[n for n in ns if n.start>=delay]
+            if remaining:parts[name]=remaining
+            else:
+                # Retain coverage in short previews with a gentle later entry.
+                first=ns[-1]
+                duration=min(first.end-first.start,a.seconds-delay-.05)
+                if duration>0:parts[name]=[note(first.pitch,delay,delay+duration,min(first.velocity,36))]
+def intro_envelope(x,name):
+    if not intro_enabled:return x
+    delay=int(intro_delays.get(name,0.)*SR)
+    fade=min(int((2.5 if name==lead else 4.)*SR),max(0,len(x)-delay))
+    x[:delay]=0
+    if fade:
+        w=(.5-.5*np.cos(np.linspace(0,np.pi,fade,dtype=np.float32)))[:,None]
+        x[delay:delay+fade]*=w
+    track_quality[name]["opening_delay_seconds"]=delay/SR
+    track_quality[name]["opening_fade_seconds"]=fade/SR
+    return x
+
 @lru_cache(maxsize=48)
 def load(path):
     x,s=sf.read(path,dtype="float32",always_2d=True)
@@ -297,7 +339,7 @@ for name,ns in parts.items():
                 if fade:segment[-fade:]*=np.linspace(1,0,fade)[:,None]
                 x[start:start+len(segment)]+=segment
             report[name]=len(starts)
-        x=place(balance(clean_track(x,name),levels[name])*10**(gains.get(name,0)/20),name)
+        x=intro_envelope(place(balance(clean_track(x,name),levels[name])*10**(gains.get(name,0)/20),name),name)
         if os.environ.get("AURALUNA_STEMS")=="1":sf.write(out/("stem_"+name+".flac"),x,SR,subtype="PCM_24")
         mix+=x
         continue
@@ -307,7 +349,7 @@ for name,ns in parts.items():
         x=render(root,name,ns,frames,rng)
     else:x=felt(ns) if name=="felt_piano" else acoustic(name,ns) if name in ("flute","cello") else font_render(name,ns)
     x=balance(clean_track(x,name),levels[name])*10**(gains.get(name,0)/20)
-    x=place(x,name)
+    x=intro_envelope(place(x,name),name)
     if os.environ.get("AURALUNA_STEMS")=="1":sf.write(out/("stem_"+name+".flac"),x,SR,subtype="PCM_24")
     mix+=x
     report[name]=len(ns)
@@ -351,6 +393,6 @@ for p in (root/"licenses").glob("*.json"):
     d=json.loads(p.read_text())
     if p.stem in report or d.get("category","").removeprefix("instruments/") in report or (a.nature!="none" and d.get("category")=="nature/"+a.nature):licences.append(d)
 (out/"licences.json").write_text(json.dumps(licences,indent=2))
-(out/"report.json").write_text(json.dumps({"source":str(src),"seconds":a.seconds,"notes":report,"track_quality":track_quality,"nature":a.nature,"rms_dbfs":20*np.log10(max(1e-12,float(np.sqrt(np.mean(mix*mix))))),"peak_dbfs":20*np.log10(max(1e-12,float(np.max(np.abs(mix))))),"tuning":"VSCO sustained samples assumed +12 semitones from prior audit; verify current library","licence_note":"Source records only; review attribution and model output rights."},indent=2))
+(out/"report.json").write_text(json.dumps({"source":str(src),"seconds":a.seconds,"notes":report,"track_quality":track_quality,"opening":{"enabled":intro_enabled,"lead":lead if intro_enabled else None,"delays":intro_delays},"nature":a.nature,"rms_dbfs":20*np.log10(max(1e-12,float(np.sqrt(np.mean(mix*mix))))),"peak_dbfs":20*np.log10(max(1e-12,float(np.max(np.abs(mix))))),"tuning":"VSCO sustained samples assumed +12 semitones from prior audit; verify current library","licence_note":"Source records only; review attribution and model output rights."},indent=2))
 print("ENSEMBLE READY:",out/("ensemble.flac" if a.section else "ensemble.mp3"))
 print((out/"report.json").read_text())
