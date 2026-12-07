@@ -2,3 +2,42 @@
 .v9-result{padding:24px;border:1px solid #42464b;border-radius:14px;margin:16px 0;background:#1c1e22}.v9-result audio{display:block;margin:16px 0}.v9-download{display:inline-block;background:#bd233b;color:#fff!important;padding:12px 20px;border-radius:8px;text-decoration:none;font-weight:600}.v9-main details{margin:16px 0}.v9-main summary{cursor:pointer;color:#b8bdc4;padding:8px 0}.v9-main details button{margin:6px 8px 6px 0}
 .v9-timing{display:flex;flex-wrap:wrap;gap:16px;margin:16px 0;color:#b8bdc4;font-size:13px}.v9-timing strong{display:block;color:#fff;font-size:16px;margin-top:4px}#production-progress{width:100%;height:8px;accent-color:#bd233b}.v9-history{display:grid;gap:8px}.v9-saved{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px;border:1px solid #42464b;border-radius:9px}.v9-saved p{font-size:12px;color:#b8bdc4;margin:4px 0}.v9-saved button{flex-shrink:0}
 .v9-waveform{margin:12px 0;display:grid;gap:8px}.v9-waveform canvas{display:block;width:100%;height:84px;border-radius:8px;cursor:pointer}.v9-waveform input[type=range]{width:100%;accent-color:#e16172}.v9-waveform .hint{margin:0;font-size:.85rem;opacity:.8}
+
+/* AI-first creative workspace; scoped to the studio, not the sound library. */
+.studio-workspace{background:#0a0a0b}
+.studio-workspace .v9-main{max-width:1250px;padding:44px clamp(20px,4vw,64px) 80px}
+.studio-workspace .studio-hero{padding:12px 0 32px}
+.studio-workspace .studio-hero h1{font:500 clamp(32px,4.6vw,59px)/1.13 system-ui,sans-serif;letter-spacing:-.055em;margin:18px 0}
+.studio-workspace .studio-hero p{color:#b8bdc4;max-width:650px}
+.studio-workspace .v9-status{border-radius:999px;border-color:#48484d;background:#1b1b1e;letter-spacing:0}
+.studio-workspace .v9-main>section,.studio-workspace #v9-form>section{background:#151517;border:1px solid #303034;border-radius:16px;padding:clamp(16px,3vw,28px);margin:0 0 18px;min-width:0}
+.studio-workspace .v9-main section h2{color:#f2f2f4;font-size:19px;font-weight:650;margin-top:0;letter-spacing:-.02em}
+.studio-workspace .connection-card .controls{margin:8px 0 12px}
+.studio-workspace .connection-card #cloud-status{font-size:13px;color:#c5c5cb;overflow-wrap:anywhere;margin-bottom:0}
+.studio-workspace .workflow-tabs{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin:14px 0 26px}
+.studio-workspace .workflow-tabs button{padding:17px 18px;text-align:left;border-radius:11px;background:#202024;border:1px solid #404045;display:grid;gap:4px}
+.studio-workspace .workflow-tabs button[aria-pressed=true]{border-color:#e24b62;box-shadow:inset 0 0 0 1px #e24b62;background:#29191e}
+.studio-workspace .workflow-tabs strong{font-size:16px;color:#fff}
+.studio-workspace .workflow-tabs span{font-size:12px;color:#c5c5cb;font-weight:400}
+.studio-workspace #prompt{min-height:136px;border-radius:10px;background:#0f0f11;margin-top:9px;resize:vertical}
+.studio-workspace .prompt-examples{display:flex;flex-wrap:wrap;gap:8px;margin:14px 0 22px}
+.studio-workspace .prompt-examples button{font-size:12px;background:#26262a;border:1px solid #45454a;border-radius:999px;padding:8px 12px}
+.studio-workspace .automatic-panel{border:1px solid #36363a;background:#101012;border-radius:12px;padding:17px;margin-top:20px}
+.studio-workspace .automatic-panel h3{font-size:14px;margin:0 0 12px}
+.studio-workspace .automatic-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,180px),1fr));gap:9px 12px;font-size:13px;color:#d6d6da}
+.studio-workspace .automatic-grid span::before{content:"✓";color:#e98798;margin-right:8px}
+.studio-workspace .automatic-panel .hint{margin:14px 0 0}
+.studio-workspace .v9-settings{grid-template-columns:repeat(auto-fit,minmax(min(100%,190px),1fr));gap:16px}
+.studio-workspace .v9-settings>label{font-size:13px;color:#d4d4da;min-width:0}
+.studio-workspace .v9-settings input,.studio-workspace .v9-settings select{border-radius:8px;margin-top:6px;background:#111113}
+.studio-workspace .v9-settings fieldset{min-width:0;margin:0}
+.studio-workspace .v9-actions button{border-radius:8px}
+.studio-workspace #generate{flex:1;min-height:50px;background:#c2182b}
+.studio-workspace #generate:hover:not(:disabled){background:#a31224}
+.studio-workspace .ai-plan-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:12px}
+.studio-workspace .ai-plan-grid div{background:#121214;border:1px solid #36363a;padding:12px;border-radius:8px}
+.studio-workspace .ai-plan-grid dt{color:#b8bdc4;font-size:12px}
+.studio-workspace .ai-plan-grid dd{margin:4px 0 0;font-size:16px;font-weight:600}
+.studio-workspace #ai-plan-content li{overflow-wrap:anywhere;font-size:13px;margin:6px 0}
+.studio-workspace .v9-main [hidden]{display:none!important}
+@media(max-width:700px){.studio-workspace .v9-main{padding:20px 16px 48px}.studio-workspace .studio-hero h1{font-size:36px}.studio-workspace .workflow-tabs{grid-template-columns:1fr}.studio-workspace .v9-actions button{flex:1 1 100%}.studio-workspace aside{border-bottom:1px solid #303034}}
