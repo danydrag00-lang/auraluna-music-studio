@@ -198,11 +198,44 @@ def place(x,name):
     x[:,0]*=math.sqrt(1-pan);x[:,1]*=math.sqrt(1+pan)
     return x
 track_quality={}
+def restore_noise(x):
+    # Learn a stationary noise spectrum only from demonstrably quiet,
+    # non-digital-silence frames. Never treat an entire soft musical note as noise.
+    from scipy.signal import stft,istft
+    from scipy.ndimage import uniform_filter
+    n=2048;hop=512
+    f,t,z=stft(x.T,fs=SR,nperseg=n,noverlap=n-hop,axis=-1)
+    power=np.mean(np.abs(z)**2,axis=0)
+    level=power.sum(axis=0)
+    reference=float(np.percentile(level,85))
+    quiet=(level>reference*1e-9)&(level<reference*.001)
+    report={"status":"skipped_no_reliable_noise_profile","quiet_frames":int(quiet.sum()),"max_attenuation_db":0.}
+    if reference<=1e-20 or quiet.sum()<25:return x,report
+    profile=np.median(power[:,quiet],axis=1)
+    flatness=float(np.exp(np.mean(np.log(profile+1e-20)))/max(np.mean(profile),1e-20))
+    report["profile_flatness"]=flatness
+    if flatness<.12:return x,report
+    # Linked stereo mask; conservative six dB ceiling and smoothing protect timbre.
+    gain=np.sqrt(np.maximum(.25,1-1.15*profile[:,None]/np.maximum(power,1e-20)))
+    gain=uniform_filter(gain,size=(3,5),mode="nearest")
+    gain[f<100]=1
+    _,y=istft(z*gain[None,:,:],fs=SR,nperseg=n,noverlap=n-hop)
+    y=y.T[:len(x)].astype(np.float32)
+    if y.shape!=x.shape or not np.isfinite(y).all():return x,report
+    change=float(np.sum((y-x)**2,dtype=np.float64)/max(np.sum(x*x,dtype=np.float64),1e-20))
+    report["relative_removed_energy"]=change
+    if change>.015:
+        report["status"]="skipped_excessive_signal_change"
+        return x,report
+    report.update(status="applied",max_attenuation_db=float(-20*np.log10(max(gain.min(),1e-12))))
+    return y,report
 def clean_track(x,name):
     if not np.isfinite(x).all():raise RuntimeError("Non-finite track: "+name)
     energy=float(np.mean(x*x,dtype=np.float64))
     # Remove DC and subsonic rumble without cutting musical bass fundamentals.
     x=sosfilt(butter(2,22,fs=SR,btype="highpass",output="sos"),x,axis=0).astype(np.float32)
+    restoration={"status":"skipped_recorded_phrase"}
+    if name not in ("bansuri","singing_bowls"):x,restoration=restore_noise(x)
     band=sosfilt(butter(2,[200,500],fs=SR,btype="bandpass",output="sos"),x,axis=0)
     fraction=float(np.mean(band*band,dtype=np.float64))/max(float(np.mean(x*x,dtype=np.float64)),1e-12)
     cut=0.
@@ -214,7 +247,7 @@ def clean_track(x,name):
     if fade:
         w=(.5-.5*np.cos(np.linspace(0,np.pi,fade,dtype=np.float32)))[:,None]
         x[:fade]*=w;x[-fade:]*=w[::-1]
-    track_quality[name]={"input_rms_dbfs":10*math.log10(max(energy,1e-12)),"low_mid_fraction_estimate":fraction,"low_mid_cut_db":cut,"peak_dbfs":20*math.log10(max(float(np.max(np.abs(x))),1e-12)),"scope":"DC/rumble, tonal balance and boundaries; not broadband denoising"}
+    track_quality[name]={"input_rms_dbfs":10*math.log10(max(energy,1e-12)),"low_mid_fraction_estimate":fraction,"low_mid_cut_db":cut,"peak_dbfs":20*math.log10(max(float(np.max(np.abs(x))),1e-12)),"restoration":restoration,"scope":"Conservative stationary noise restoration, DC/rumble, tonal balance and boundaries"}
     return x
 for name,ns in parts.items():
     if name in ("bansuri","singing_bowls"):
