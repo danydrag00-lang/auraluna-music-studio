@@ -62,7 +62,7 @@ def seed_for(*parts):return int(hashlib.sha256(":".join(map(str,(creative_seed,*
 if not job_id.isalnum():p.error("Job ID must be alphanumeric")
 job=ROOT/"jobs"/job_id; job.mkdir(parents=True,exist_ok=True)
 manifest=job/"job.json"
-config={"quality_revision":34,"mastering":a.mastering,"seed_variation":a.seed_variation,"seed":creative_seed,"aac_mode":a.aac_mode,"tuning":a.tuning,"nature_layers":a.nature_layers,"composition":a.composition,"engine":a.engine,"preset":a.preset,"seconds":a.seconds,"format":a.format,"variations":a.variations}
+config={"quality_revision":35,"mastering":a.mastering,"seed_variation":a.seed_variation,"seed":creative_seed,"aac_mode":a.aac_mode,"tuning":a.tuning,"nature_layers":a.nature_layers,"composition":a.composition,"engine":a.engine,"preset":a.preset,"seconds":a.seconds,"format":a.format,"variations":a.variations}
 if a.bpm is not None:config['bpm']=a.bpm
 ai_score=json.loads(os.environ['AURALUNA_AI_SCORE']) if 'AURALUNA_AI_SCORE' in os.environ else None
 if ai_score is not None:config['ai_score']=ai_score
@@ -300,7 +300,7 @@ for v in range(1,a.variations+1):
                     for stem in ensemble.glob("stem_*.flac"):
                         if not valid(stem,section_seconds*SR):raise RuntimeError("Invalid acoustic stem")
                         shutil.copy2(stem,folder/stem.name)
-                    state["sections"][key]={"signature":signature,"fingerprint":fingerprint,"similarity":maximum,"instrument_events":rendered,"track_quality":track_quality,"audio_review":review,"file":str(dest.relative_to(job))}
+                    state["sections"][key]={"signature":signature,"fingerprint":fingerprint,"similarity":maximum,"instrument_events":rendered,"track_quality":track_quality,"audio_review":review,"opening":section_report.get("opening",{}),"file":str(dest.relative_to(job))}
                     save();break
                 except (subprocess.CalledProcessError,RuntimeError,ValueError):
                     if attempt==2:raise
@@ -399,6 +399,7 @@ for v in range(1,a.variations+1):
                 x=adaptive_eq(x)
                 measure_band(x,1)
             fade=np.minimum(np.minimum(ix/(fade_in*SR),(total-1-ix)/(fade_out*SR)),1).clip(0,1)
+            if a.mastering in ("sleep","spa") or mood=="meditation":fade=.5-.5*np.cos(np.pi*fade)
             x*=fade[:,None]*(10**(master_gain/20))
             limit=10**(peak_ceiling/20)
             if not np.isfinite(x).all():raise RuntimeError("Invalid samples in master")
@@ -567,6 +568,7 @@ for v in range(1,a.variations+1):
     quality["audio_repetition"]={"method":"12-second log-spectral change cosine similarity","scan_stride_seconds":stride,"comparisons":comparisons,"max_similarity":max_similarity,"candidate_matches":len(matches),"examples":[{"first_seconds":a,"second_seconds":b,"similarity":round(score,4)} for score,a,b in matches[:5]],"scope":"Heuristic on final decoded audio; longer tracks use wider scan intervals, which can miss repetitions. Not proof of duplicate passages or artistic quality."}
     if matches and mood and a.composition=="independent":quality["warnings"].append("Audio analysis found similar spectral-change passages; listen at the reported timestamps.")
     quality["instrument_coverage"]={name:sum(int(x.get("instrument_events",{}).get(name,0)>0) for k,x in state["sections"].items() if k.startswith(f"{v}:")) for name in (instruments.split(",") if instruments else [])}
+    quality["opening_arrangement"]=state["sections"].get(f"{v}:0",{}).get("opening",{})
     quality["render_review"]={k:x.get("audio_review",{}) for k,x in state["sections"].items() if k.startswith(f"{v}:")}
     if any(x.get("status")=="review_required" for x in quality["render_review"].values()):
         quality["warnings"].append("Automated render review found remaining musical concerns; audition before publication.")
