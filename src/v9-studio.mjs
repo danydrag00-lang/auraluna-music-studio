@@ -771,7 +771,14 @@ async function poll(slug,version=monitorVersion){
   }
   unknownChecks=0;
   if(["ERROR","FAILED","CANCELLED","CANCELED","CANCEL_ACKNOWLEDGED"].includes(state)){
-   showProgress((state.includes("CANCEL")?"Production canceled.":"Production failed.")+(d.failureMessage?" "+d.failureMessage:""));
+   const canceled=state.includes("CANCEL");
+   showProgress((canceled?"Production canceled.":"Production failed.")+(d.failureMessage?" "+d.failureMessage:canceled?"":" Kaggle did not return a failure reason. Open the production log below.")+" · Production ID: "+slug);
+   if(!canceled){
+    const diagnostic=document.createElement("p");diagnostic.className="hint";
+    const link=document.createElement("a");link.href="https://www.kaggle.com/code";link.target="_blank";link.rel="noopener noreferrer";link.textContent="Open Kaggle notebooks";
+    diagnostic.append(link,document.createTextNode(" · Locate "+slug+" and open its failed run log. No automatic resubmission was made."));
+    $("players").append(diagnostic);
+   }
    release(slug);renderHistory();renderLongPlan();if(autoLongPlan)pauseLongQueue("A part failed or was cancelled. Verify the job before continuing.");return
   }
   attempt=0;
