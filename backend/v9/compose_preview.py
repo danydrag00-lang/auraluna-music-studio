@@ -87,6 +87,8 @@ if a.engine=="studio":
     if ai_score:
         progression=ai_score["progression"]
         motif=ai_score["motif"]
+    revision=min(2,max(0,int(os.environ.get("AURALUNA_QUALITY_REVISION","0"))))
+    sleep=a.mood=="deep_sleep"
     phrase_style=int(theme.integers(0,4))
     melody_center=int(theme.choice([65,69,72,76]))
     beat=float(theme.uniform(.83,.94) if a.mood=="study_focus" else theme.uniform(1.55,1.95) if minor else theme.uniform(1.13,1.55))
@@ -110,8 +112,9 @@ if a.engine=="studio":
         if i==0 or i==bars-1:degree=0
         elif i==bars-2 and bars>3:degree=4
         chord=[degree,degree+2,degree+4,degree+(6 if i%4 in (1,2) else 8)]
+        if sleep:chord=[degree,degree+2,degree+4,degree+8 if not revision else degree+4]
         bass=next(p for p in range(38,50) if p%12==pc(degree))
-        note(bass,t,length*.93,38+4*arc+rng.uniform(-2,2))
+        note(bass,t,length*(.68 if sleep else .93),34+3*arc+rng.uniform(-2,2) if sleep else 38+4*arc+rng.uniform(-2,2))
         # Search inversions for minimum total motion across three inner voices.
         import itertools
         options=[[p for p in range(50,73) if p%12==pc(d)] for d in chord[1:]]
@@ -120,17 +123,19 @@ if a.engine=="studio":
         previous=voices
         ordered=voices if phrase_style!=2 else voices[::-1]
         spacing=(.10,.18,.055,.14)[phrase_style]
+        if sleep:ordered=ordered[:2] if revision or i%4==3 else ordered
         for j,pitch in enumerate(ordered):
             offset=length*(.08+j*spacing)
-            note(pitch,t+offset,length*(.70-j*.06),35+5*arc+rng.uniform(-3,3))
+            note(pitch,t+offset,length*((.48-j*.04) if sleep else (.70-j*.06)),(32+3*arc if sleep else 35+5*arc)+rng.uniform(-3,3))
         # Quiet answering notes: fifth or ninth, never an unrelated pitch.
-        if not minor and i%4 in (1,2) and rng.random()<.65:
+        if not sleep and not minor and i%4 in (1,2) and rng.random()<.65:
             pc_answer=pc(degree+(4 if i%2 else 8))
             answer=min((p for p in range(52,73) if p%12==pc_answer),key=lambda p:abs(p-voices[-1]))
             note(answer,t+length*.68,length*.26,34+3*arc)
         # Answer a melodic question in the second half of each four-bar phrase.
         density=int(rng.integers(1,3) if minor or a.mood=="study_focus" else rng.integers(2,5))
         if ai_score:density=ai_score["density"]
+        if sleep:density=min(density,1 if revision else 2)
         if i%4==3:density=1
         if i==bars-1:density=1
         patterns=((.20,.43,.65,.82),(.12,.32,.58,.80),(.28,.48,.67,.85),(.16,.38,.60,.76))
@@ -138,6 +143,7 @@ if a.engine=="studio":
             if j and rng.random()<(0.35 if minor else .15):continue
             motion=int(motif[(i+j)%len(motif)])
             target=(motion if ai_score else chord[motion%len(chord)]) if i%4!=3 else degree
+            if sleep:target=min(chord[:3],key=lambda d:min((d-motion)%7,(motion-d)%7))
             # Diatonic passing tones resolve on the following chord tone.
             if not minor and j==1 and density>=3 and i%4!=3 and rng.random()<.5:target=(target+1)%7
             if i==bars-1:target=0
@@ -145,7 +151,7 @@ if a.engine=="studio":
             center=melody_center+round(3*math.sin(i*.48))
             pitch=min(candidates,key=lambda p:abs(p-last)+.45*abs(p-center)+float(rng.uniform(0,3)))
             last=pitch
-            note(pitch,t+length*slot,length*(.27 if density>1 else .65),45+6*arc+rng.uniform(-3,3))
+            note(pitch,t+length*slot,length*((.22 if density>1 else .42) if sleep else (.27 if density>1 else .65)),(39+4*arc if sleep else 45+6*arc)+rng.uniform(-3,3))
     midi.instruments.append(track)
     midi.write(str(out/"arrangement.mid"))
     print("STUDIO PREMIUM MIDI READY:",out/"arrangement.mid",flush=True)
