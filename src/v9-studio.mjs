@@ -55,6 +55,8 @@ async function loadRecordingMenus(){
    if (requested && options.some(asset => asset.id === requested)){
     select.value = requested;
     control.check.checked = true;
+    // A selected recording is an explicit manual arrangement choice.
+    if(!busy&&!submitting&&!pendingSlug)$("mode").value="manual";
    }
   }
   refresh();
