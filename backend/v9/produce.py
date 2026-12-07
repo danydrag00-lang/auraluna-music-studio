@@ -227,6 +227,10 @@ for v in range(1,a.variations+1):
     total=a.seconds*SR
     pos=0
     intermediate=folder/"master.part.flac"
+    normalize_master=a.mastering=="youtube" or ai_score is not None
+    target_lufs={"sleep":-20.0,"spa":-18.0,"original":-18.0,"youtube":-16.0}[a.mastering]
+    true_peak_limit=-2.0 if ai_score is not None else -1.0
+    pre_peak=true_peak_limit-1.0
     temp=folder/("music.part."+a.format)
     # Stream straight to final encoder instead of retaining a full extra master.
     codec=["-b:a","320k"] if a.format=="mp3" else (["-c:a","aac","-profile:a","aac_low","-aac_coder","twoloop"]+(["-q:a","1.5"] if a.aac_mode=="vbr" else ["-b:a","192k" if a.aac_mode=="balanced" else "256k"])+["-movflags","+faststart"]) if a.format=="m4a" else ["-c:a","pcm_s24le"] if a.format=="wav" else ["-c:a","flac","-sample_fmt","s32","-bits_per_raw_sample","24"]
@@ -234,7 +238,7 @@ for v in range(1,a.variations+1):
     @contextmanager
     def encoder():
         with (folder/"export.log").open("ab") as log:
-            proc=subprocess.Popen(["ffmpeg","-y","-loglevel","error","-f","f32le","-ar",str(SR),"-ac","2","-i","pipe:0",*(["-c:a","flac","-sample_fmt","s32","-bits_per_raw_sample","24",str(intermediate)] if a.mastering=="youtube" else [*codec,str(temp)])],stdin=subprocess.PIPE,stdout=log,stderr=log)
+            proc=subprocess.Popen(["ffmpeg","-y","-loglevel","error","-f","f32le","-ar",str(SR),"-ac","2","-i","pipe:0",*(["-c:a","flac","-sample_fmt","s32","-bits_per_raw_sample","24",str(intermediate)] if normalize_master else [*codec,str(temp)])],stdin=subprocess.PIPE,stdout=log,stderr=log)
             class Writer:
                 def write(self,x):proc.stdin.write(np.asarray(x,dtype="<f4").tobytes())
             try:
@@ -245,7 +249,7 @@ for v in range(1,a.variations+1):
                 proc.kill();proc.wait();raise
     master_gain,peak_ceiling,fade_in,fade_out={"original":(0,-8,6,8),"sleep":(-3,-10,10,15),"spa":(0,-8,8,12),"youtube":(3,-4,6,8)}[a.mastering]
     stats={"sum_squares":0.0,"samples":0,"peak":0.0,"limited_samples":0}
-    if a.mastering=="youtube" and shutil.disk_usage(folder).free<total*6+128*1024**2:raise RuntimeError("Insufficient space for lossless normalization master; choose Original mastering or a shorter duration")
+    if normalize_master and shutil.disk_usage(folder).free<total*6+128*1024**2:raise RuntimeError("Insufficient space for lossless normalization master; choose Original mastering or a shorter duration")
     # Adaptive subtractive EQ: gentle band attenuation only when excessive energy
     # is measured. Continuous filter state and smoothed gain across blocks.
     # Original mastering is deliberately untouched.
@@ -321,7 +325,7 @@ for v in range(1,a.variations+1):
         raise RuntimeError("Incomplete nature track")
     if pos!=total:raise RuntimeError(f"Wrong frame count {pos} != {total}")
     normalization=None
-    if a.mastering=="youtube":
+    if normalize_master:
         # Measure a lossless intermediate, then apply constant gain before the only lossy encode.
         # Reserve extra peak headroom for codec overshoot. Never compress dynamics to hit a target.
         import re
@@ -331,8 +335,8 @@ for v in range(1,a.variations+1):
         peak=re.search(r"Peak:\s*(-?\d+(?:\.\d+)?)\s*dBFS",summary)
         if not loud or not peak:raise RuntimeError("Cannot measure lossless master for normalization")
         source_lufs=float(loud.group(1));source_peak=float(peak.group(1))
-        gain=min(12.0,-16.0-source_lufs,-2.0-source_peak)
-        normalization={"target_lufs":-16.0,"input_lufs":source_lufs,"input_true_peak_dbtp":source_peak,"applied_gain_db":gain,"pre_encode_true_peak_budget_dbtp":-2.0,"peak_constrained":gain<(-16.0-source_lufs)-0.05}
+        gain=min(12.0,target_lufs-source_lufs,pre_peak-source_peak)
+        normalization={"target_lufs":target_lufs,"input_lufs":source_lufs,"input_true_peak_dbtp":source_peak,"applied_gain_db":gain,"pre_encode_true_peak_budget_dbtp":pre_peak,"peak_constrained":gain<(target_lufs-source_lufs)-0.05}
         run(["ffmpeg","-y","-loglevel","error","-i",str(intermediate),"-af",f"volume={gain:.6f}dB,aresample=192000,alimiter=limit=0.794328:attack=5:release=100:level=false:latency=true,aresample=48000",*codec,str(temp)],folder/"export.log")
         # Keep lossless source until decoded true-peak validation passes.
     # For YouTube, verify codec overshoot and retry from lossless source if necessary.
@@ -342,11 +346,11 @@ for v in range(1,a.variations+1):
             match=re.search(r"Peak:\s*(-?\d+(?:\.\d+)?)\s*dBFS",check.stderr.rsplit("Summary:",1)[-1])
             if not match:raise RuntimeError("Cannot verify true peak")
             tp=float(match.group(1))
-            if tp<=-1.0:break
+            if tp<=true_peak_limit:break
             if attempt==2:raise RuntimeError("Encoded audio exceeds true-peak ceiling after retries")
-            gain-=tp+1.5
+            gain-=tp-true_peak_limit+.5
             run(["ffmpeg","-y","-loglevel","error","-i",str(intermediate),"-af",f"volume={gain:.6f}dB,aresample=192000,alimiter=limit=0.794328:attack=5:release=100:level=false:latency=true,aresample=48000",*codec,str(temp)],folder/"export.log")
-        normalization.update(applied_gain_db=gain,peak_constrained=gain<(-16.0-source_lufs)-0.05,verified_true_peak_dbtp=tp,limiter_oversampling=4,encoding_attempts=attempt+1)
+        normalization.update(applied_gain_db=gain,peak_constrained=gain<(target_lufs-source_lufs)-0.05,verified_true_peak_dbtp=tp,limiter_oversampling=4,encoding_attempts=attempt+1)
         intermediate.unlink()
     # Verify the encoded audio by decoding it in bounded blocks; never load an hour into RAM.
     decoded_frames=0; decoded_peak=0.0; decoded_energy=0.0; quiet_run=0; longest_quiet=0
@@ -472,6 +476,11 @@ for v in range(1,a.variations+1):
     similarities=[x["similarity"] for k,x in state["sections"].items() if k.startswith(f"{v}:") and x.get("similarity") is not None]
     quality["composition_analysis"]={"method":"MIDI upper-voice interval 4-gram weighted Jaccard (heuristic)","sections":count,"max_similarity":max(similarities,default=None),"comparisons_available":len(similarities),"scope":"MIDI only; does not measure recorded phrases, nature loops or perceived audio repetition"}
     if a.engine in ("fast","studio") and a.composition=="independent" and any(x>.85 for x in similarities):quality["warnings"].append("Some MIDI sections remain highly similar; audition for repetition.")
+    if ai_score is not None:
+        quality["ai_composer"]={"score":ai_score,"bpm":a.bpm,"mastering":a.mastering,"tuning":a.tuning,"playback_speed":1.0,"quality_scope":"Technical analysis and peak-constrained mastering; subjective listening not performed."}
+        if quality["loudness"]["status"]!="measured" or quality["loudness"]["true_peak_dbtp"]>true_peak_limit:raise RuntimeError("AI master failed decoded loudness or true peak verification")
+        if longest_quiet>20*SR:raise RuntimeError("AI master contains extended very quiet passage; revise composition")
+        if any(value==0 for value in quality["instrument_coverage"].values()):raise RuntimeError("AI master missing selected instrument")
     os.replace(temp,final)
     records=[]
     for f in (ROOT/"licenses").glob("*.json"):
