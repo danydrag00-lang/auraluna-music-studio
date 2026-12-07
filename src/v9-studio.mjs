@@ -685,6 +685,17 @@ function addReports(slug,files){
      field("Final release verification",release?.status==="verified"?"Quality verified · automated checks":release?.status==="rejected"?"Rejected":"Not verified under current release policy");
      field("Artistic listening",release?.artistic_listening||"Not recorded");
      if(release?.failures?.length)field("Release failures",release.failures.join("; "));
+     if(q.prompt_compliance){
+      const pc=q.prompt_compliance;
+      field("Explicit prompt compliance",pc.status==="passed"?"Passed · literal constraints":pc.status==="failed"?"Failed":"Unavailable");
+      if(pc.required?.length)field("Required sources",pc.required.join(", "));
+      if(pc.excluded?.length)field("Excluded sources",pc.excluded.join(", "));
+      if(pc.rendered_sources?.length)field("Production sources",pc.rendered_sources.join(", "));
+      if(pc.scope)field("Prompt verification scope",pc.scope);
+     }
+     const dynamics=q.normalization?.dynamics_revisions;
+     if(Array.isArray(dynamics)&&dynamics.length)field("Automatic mastering revisions",dynamics.map(x=>"Pass "+(x.profile+1)+": "+number(x.decoded_range_lu," LU")+", "+number(x.decoded_lufs," LUFS")).join("; "));
+
      const reviews=Object.values(q.render_review||{});
      if(reviews.length)field("Rendered section review",reviews.map(x=>x.status+" · attempt "+x.attempt).join("; "));
      const expressions=reviews.map(x=>x.musical_expression).filter(Boolean);
