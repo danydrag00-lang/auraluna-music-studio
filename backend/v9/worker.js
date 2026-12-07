@@ -12,7 +12,7 @@ function validate(r){
  if(!Number.isInteger(out.variations)||out.variations<1||out.variations>3)throw Error("Choose one to three variations.");
  if(!["mp3","m4a","flac","wav"].includes(out.format)||typeof out.prompt!=="string"||out.prompt.length>2000)throw Error("Invalid format or prompt");
  if(r.preset!==undefined){if(!presets.includes(r.preset))throw Error("Invalid preset");out.preset=r.preset}
- if(r.instruments!==undefined){if(!Array.isArray(r.instruments)||r.instruments.some(x=>!instruments.includes(x))||new Set(r.instruments).size!==r.instruments.length)throw Error("Invalid instruments");out.instruments=r.instruments}
+ if(r.instruments!==undefined){if(!Array.isArray(r.instruments)||r.instruments.some(x=>!instruments.includes(x))||new Set(r.instruments).size!==r.instruments.length)throw Error("Invalid instruments");if(r.instruments.includes("grand_piano"))throw Error("Grand piano is unavailable under the CC0/public-domain-only policy. Choose felt piano.");out.instruments=r.instruments}
  if(r.nature!==undefined){if(!nature.includes(r.nature))throw Error("Invalid ambience");out.nature=r.nature}
  if(r.gains!==undefined){if(!r.gains||typeof r.gains!=="object"||Array.isArray(r.gains)||Object.entries(r.gains).some(([k,v])=>!out.instruments?.includes(k)||typeof v!=="number"||!Number.isFinite(v)||v< -60||v>12))throw Error("Invalid gains");out.gains=r.gains}
  if(r.nature_layers!==undefined){const l=r.nature_layers;if(!l||typeof l!=="object"||Array.isArray(l)||Object.entries(l).some(([k,v])=>!nature.includes(k)||k==="none"||typeof v!=="number"||!Number.isFinite(v)||v< -30||v>6))throw Error("Invalid nature mixer");out.nature_layers=l;out.nature=Object.keys(l)[0]||"none"}
@@ -282,7 +282,7 @@ export default {async fetch(req,env){
   }
   if(url.pathname==="/generate"&&req.method==="POST"){
     if(!env.KAGGLE_DATASET||!/^[-a-zA-Z0-9_]+\/[-a-zA-Z0-9_]+$/.test(env.KAGGLE_DATASET))return reply({error:"Configure KAGGLE_DATASET first"},503);
-    let r;try{const raw=await req.json();if(raw.aiComposer===true){if(typeof raw.prompt!=="string"||!raw.prompt.trim()||raw.prompt.length>2000||raw.extension||raw.regenerate)throw Error("AI composer requires a prompt and a new production");const base=validate({...raw,engine:"studio"});const plan=await composePlan(env,base);r=validate({...raw,...plan,engine:"studio",composition:"thematic",gains:{}});r.score=plan.score;}else r=validate(raw);}catch(e){return reply({error:e.message},400)}
+    let r;try{const raw=await req.json();if(raw.aiComposer===true){if(typeof raw.prompt!=="string"||!raw.prompt.trim()||raw.prompt.length>2000||raw.extension||raw.regenerate)throw Error("AI composer requires a prompt and a new production");const base=validate({...raw,engine:"studio"});const plan=await composePlan(env,base);r=validate({...raw,...plan,engine:"studio",composition:"thematic",gains:{}});r.score=plan.score;}else r=validate(raw);if(!r.instruments)throw Error("Select explicit instruments or nature-only mode so sources can be checked before production.");}catch(e){return reply({error:e.message},400)}
     const slug="auraluna-"+r.job,title=slug.replaceAll("-"," ");
     const natureOnly=Array.isArray(r.instruments)&&r.instruments.length===0&&nature.includes(r.nature)&&r.nature!=="none";
     const needsGpu=r.engine==="aria"&&!natureOnly;
