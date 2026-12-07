@@ -59,14 +59,20 @@ function fixtureWav(seconds=60,channels=1){
   assert.equal(await useLinks.count(),10);
   await page.locator('article').filter({hasText:'Small bansuri in E'}).getByRole('link',{name:'Use in ensemble'}).click();
   await page.waitForFunction(()=>document.querySelector('#instrument-mixer select')?.selectedOptions[0]?.textContent==='Small bansuri in E');
+  assert.equal(await page.locator('#mode').inputValue(),'manual');
   assert(await page.getByRole('checkbox',{name:'Bansuri',exact:true}).isChecked());
   assert.equal(await page.locator('#mix-section select').count(),5);
   stage='load homepage';await page.goto('http://127.0.0.1:'+server.address().port+'/');
   assert.match(await page.title(),/Auraluna Music Studio/);
   assert.equal(await page.locator('#generate').isDisabled(),true);
-  stage='connect mocked backend';await page.fill('#access-key','smoke-test-only');await page.click('#connect');
+  assert.equal(await page.locator('#mode').inputValue(),'prompt');
+  assert.equal(await page.locator('#mix-section').isVisible(),false);
+  stage='connect mocked backend';await page.locator('#connection-settings > summary').click();await page.fill('#access-key','smoke-test-only');await page.click('#connect');
+  await page.waitForFunction(()=>document.querySelector('#cloud-status').textContent.startsWith('Connected'));
+  assert.equal(await page.locator('#generate').isDisabled(),true); // mock has no AI capability
+  stage='configure studio';await page.click('#manual-mode-tab');
   await page.locator('#generate:enabled').waitFor();
-  stage='configure studio';await page.selectOption('#mode','manual');
+  assert.equal(await page.locator('#mix-section').isVisible(),true);
   await page.selectOption('#preset','peaceful_piano');
   await page.selectOption('#composition-engine','studio');
   await page.selectOption('#composition-style','thematic');
