@@ -62,7 +62,7 @@ def seed_for(*parts):return int(hashlib.sha256(":".join(map(str,(creative_seed,*
 if not job_id.isalnum():p.error("Job ID must be alphanumeric")
 job=ROOT/"jobs"/job_id; job.mkdir(parents=True,exist_ok=True)
 manifest=job/"job.json"
-config={"quality_revision":36,"mastering":a.mastering,"seed_variation":a.seed_variation,"seed":creative_seed,"aac_mode":a.aac_mode,"tuning":a.tuning,"nature_layers":a.nature_layers,"composition":a.composition,"engine":a.engine,"preset":a.preset,"seconds":a.seconds,"format":a.format,"variations":a.variations}
+config={"quality_revision":37,"mastering":a.mastering,"seed_variation":a.seed_variation,"seed":creative_seed,"aac_mode":a.aac_mode,"tuning":a.tuning,"nature_layers":a.nature_layers,"composition":a.composition,"engine":a.engine,"preset":a.preset,"seconds":a.seconds,"format":a.format,"variations":a.variations}
 if a.bpm is not None:config['bpm']=a.bpm
 ai_score=json.loads(os.environ['AURALUNA_AI_SCORE']) if 'AURALUNA_AI_SCORE' in os.environ else None
 if ai_score is not None:config['ai_score']=ai_score
@@ -317,8 +317,8 @@ for v in range(1,a.variations+1):
     pos=0
     intermediate=folder/"master.part.flac"
     normalize_master=a.mastering in ("sleep","spa","youtube") or mood in ("deep_sleep","luxury_spa","meditation") or ai_score is not None
-    target_lufs={"sleep":-20.0,"spa":-18.0,"original":-18.0,"youtube":-16.0}[a.mastering]
-    true_peak_limit=-2.0 if ai_score is not None else -1.0
+    target_lufs={"sleep":-23.0,"spa":-18.0,"original":-18.0,"youtube":-16.0}[a.mastering]
+    true_peak_limit=-5.0 if a.mastering=="sleep" else (-2.0 if ai_score is not None else -1.0)
     pre_peak=true_peak_limit-1.0
     temp=folder/("music.part."+a.format)
     # Stream straight to final encoder instead of retaining a full extra master.
@@ -336,7 +336,7 @@ for v in range(1,a.variations+1):
                 if proc.wait()!=0:raise RuntimeError("Encoding failed; inspect export.log")
             except BaseException:
                 proc.kill();proc.wait();raise
-    master_gain,peak_ceiling,fade_in,fade_out={"original":(0,-8,6,8),"sleep":(-3,-10,10,15),"spa":(0,-8,8,12),"youtube":(3,-4,6,8)}[a.mastering]
+    master_gain,peak_ceiling,fade_in,fade_out={"original":(0,-8,6,8),"sleep":(-3,-10,3,12),"spa":(0,-8,8,12),"youtube":(3,-4,6,8)}[a.mastering]
     stats={"sum_squares":0.0,"samples":0,"peak":0.0,"limited_samples":0}
     if normalize_master and shutil.disk_usage(folder).free<total*6+128*1024**2:raise RuntimeError("Insufficient space for lossless normalization master; choose Original mastering or a shorter duration")
     # Adaptive subtractive EQ: gentle band attenuation only when excessive energy
@@ -399,7 +399,8 @@ for v in range(1,a.variations+1):
                 x=adaptive_eq(x)
                 measure_band(x,1)
             fade=np.minimum(np.minimum(ix/(fade_in*SR),(total-1-ix)/(fade_out*SR)),1).clip(0,1)
-            if a.mastering in ("sleep","spa") or mood=="meditation":fade=.5-.5*np.cos(np.pi*fade)
+            if a.mastering=="sleep":fade=np.sin(np.pi*.5*fade)
+            elif a.mastering=="spa" or mood=="meditation":fade=.5-.5*np.cos(np.pi*fade)
             x*=fade[:,None]*(10**(master_gain/20))
             limit=10**(peak_ceiling/20)
             if not np.isfinite(x).all():raise RuntimeError("Invalid samples in master")
@@ -483,7 +484,7 @@ for v in range(1,a.variations+1):
                 if attempt==2:raise RuntimeError("Encoded audio exceeds true-peak ceiling after retries")
                 if tp>true_peak_limit:gain-=tp-true_peak_limit+.5
             dynamics.append({"profile":profile_index,"decoded_lufs":out_lufs,"decoded_range_lu":out_range,"decoded_true_peak_dbtp":tp,"encoding_attempts":attempt+1})
-            if a.mastering!="sleep" or a.seconds<30 or (out_range<=14 and -26<=out_lufs<=-17):
+            if a.mastering!="sleep" or a.seconds<30 or (out_range<=8 and -27<=out_lufs<=-20):
                 accepted=True
                 break
             print(f"Sleep mastering revision {profile_index+1}: decoded LRA {out_range:.1f} LU; revising dynamics",flush=True)
