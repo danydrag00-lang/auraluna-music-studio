@@ -681,6 +681,16 @@ function addReports(slug,files){
     field("Sample rate",Number.isFinite(report.sample_rate)?report.sample_rate+" Hz":"Not recorded");
     if(q){
      field("Technical validation",q.status==="technical_checks_passed"?"Passed":q.status);
+     const release=q.release_verification;
+     field("Final release verification",release?.status==="verified"?"Quality verified · automated checks":release?.status==="rejected"?"Rejected":"Not verified under current release policy");
+     field("Artistic listening",release?.artistic_listening||"Not recorded");
+     if(release?.failures?.length)field("Release failures",release.failures.join("; "));
+     const reviews=Object.values(q.render_review||{});
+     if(reviews.length)field("Rendered section review",reviews.map(x=>x.status+" · attempt "+x.attempt).join("; "));
+     const diagnostics=Object.values(q.individual_track_diagnostics||{}).flatMap(x=>Object.entries(x));
+     if(diagnostics.length)field("Instrument restoration",diagnostics.map(([name,m])=>name+": "+(m.restoration?.status||"not recorded")).join("; "));
+     if(q.source_licence_policy)field("Source licence check",q.source_licence_policy.status+" · "+q.source_licence_policy.policy);
+
      field("Audio channels",q.channels);field("Intermediate precision",q.checkpoint_bits?q.checkpoint_bits+"-bit":"Not applicable / not recorded");
      field("Average level (RMS)",number(q.rms_dbfs," dBFS"));field("Sample peak",number(q.sample_peak_dbfs," dBFS"));
      field("Longest very quiet passage",number(q.longest_very_quiet_seconds," s"));
