@@ -62,7 +62,7 @@ def seed_for(*parts):return int(hashlib.sha256(":".join(map(str,(creative_seed,*
 if not job_id.isalnum():p.error("Job ID must be alphanumeric")
 job=ROOT/"jobs"/job_id; job.mkdir(parents=True,exist_ok=True)
 manifest=job/"job.json"
-config={"quality_revision":35,"mastering":a.mastering,"seed_variation":a.seed_variation,"seed":creative_seed,"aac_mode":a.aac_mode,"tuning":a.tuning,"nature_layers":a.nature_layers,"composition":a.composition,"engine":a.engine,"preset":a.preset,"seconds":a.seconds,"format":a.format,"variations":a.variations}
+config={"quality_revision":36,"mastering":a.mastering,"seed_variation":a.seed_variation,"seed":creative_seed,"aac_mode":a.aac_mode,"tuning":a.tuning,"nature_layers":a.nature_layers,"composition":a.composition,"engine":a.engine,"preset":a.preset,"seconds":a.seconds,"format":a.format,"variations":a.variations}
 if a.bpm is not None:config['bpm']=a.bpm
 ai_score=json.loads(os.environ['AURALUNA_AI_SCORE']) if 'AURALUNA_AI_SCORE' in os.environ else None
 if ai_score is not None:config['ai_score']=ai_score
@@ -316,7 +316,7 @@ for v in range(1,a.variations+1):
     total=a.seconds*SR
     pos=0
     intermediate=folder/"master.part.flac"
-    normalize_master=a.mastering in ("sleep","youtube") or ai_score is not None
+    normalize_master=a.mastering in ("sleep","spa","youtube") or mood in ("deep_sleep","luxury_spa","meditation") or ai_score is not None
     target_lufs={"sleep":-20.0,"spa":-18.0,"original":-18.0,"youtube":-16.0}[a.mastering]
     true_peak_limit=-2.0 if ai_score is not None else -1.0
     pre_peak=true_peak_limit-1.0
@@ -425,6 +425,24 @@ for v in range(1,a.variations+1):
     if editable and any(not valid(folder/f"stem_nature_{name}.flac",total) for name in layers):
         raise RuntimeError("Incomplete nature track")
     if pos!=total:raise RuntimeError(f"Wrong frame count {pos} != {total}")
+    # Analyse short decoded windows only: bounded memory even for hour-long tracks.
+    calm_opening=mood in ("deep_sleep","luxury_spa","meditation") or a.mastering in ("sleep","spa")
+    def opening_review(path):
+        seconds=min(30,a.seconds)
+        data=subprocess.check_output(["ffmpeg","-v","error","-i",str(path),"-t",str(seconds),"-ar",str(SR),"-ac","2","-f","f32le","pipe:1"])
+        x=np.frombuffer(data,dtype="<f4").reshape(-1,2)
+        if not len(x) or not np.isfinite(x).all():raise RuntimeError("Invalid decoded opening")
+        end=min(len(x),int(SR*min(5,a.seconds*.2)))
+        peak=float(np.max(np.abs(x[:end])))
+        body=x[int(len(x)*.45):int(len(x)*.85)]
+        body_peak=float(np.percentile(np.abs(body),99.9)) if len(body) else peak
+        peak_db=20*math.log10(max(peak,1e-10))
+        relative=20*math.log10(max(peak,1e-10)/max(body_peak,1e-10))
+        # A quiet opening may legitimately contain a small transient; reject
+        # only material peaks, not merely a high ratio to near-silence.
+        passed=peak_db<=-12 or (peak_db<=-6 and relative<=6)
+        return {"status":"passed" if passed else "review_required","opening_seconds":end/SR,"opening_peak_dbfs":peak_db,"relative_to_body_peak_db":relative,"body_reference_percentile":99.9,"scope":"Decoded sample peak screening; not subjective calmness"}
+    opening_correction_db=0.
     normalization=None
     if normalize_master:
         import re
@@ -452,11 +470,18 @@ for v in range(1,a.variations+1):
             gain=min(12.0,target_lufs-adjusted_lufs,pre_peak-adjusted_peak)
             for attempt in range(3):
                 filters=(profile+"," if profile else "")+f"volume={gain:.6f}dB,aresample=192000,alimiter=limit=0.794328:attack=5:release=100:level=false:latency=true,aresample=48000"
+                if opening_correction_db:
+                    hold=min(5.,a.seconds*.2);tail=min(12.,a.seconds*.45)
+                    filters+=f",volume='pow(10,-{opening_correction_db:.3f}*max(0,min(1,({tail:.3f}-t)/{max(.1,tail-hold):.3f}))/20)':eval=frame"
                 run(["ffmpeg","-y","-loglevel","error","-i",str(intermediate),"-af",filters,*codec,str(temp)],folder/"export.log")
                 out_lufs,tp,out_range=measure_audio(temp)
-                if tp<=true_peak_limit:break
+                opening=opening_review(temp) if calm_opening else None
+                if tp<=true_peak_limit and (opening is None or opening["status"]=="passed"):break
+                if opening and opening["status"]!="passed" and attempt<2:
+                    opening_correction_db=min(18.,opening_correction_db+max(3.,opening["opening_peak_dbfs"]+13.))
+                if tp<=true_peak_limit and attempt==2:break
                 if attempt==2:raise RuntimeError("Encoded audio exceeds true-peak ceiling after retries")
-                gain-=tp-true_peak_limit+.5
+                if tp>true_peak_limit:gain-=tp-true_peak_limit+.5
             dynamics.append({"profile":profile_index,"decoded_lufs":out_lufs,"decoded_range_lu":out_range,"decoded_true_peak_dbtp":tp,"encoding_attempts":attempt+1})
             if a.mastering!="sleep" or a.seconds<30 or (out_range<=14 and -26<=out_lufs<=-17):
                 accepted=True
@@ -603,7 +628,10 @@ for v in range(1,a.variations+1):
         if longest_quiet>20*SR:raise RuntimeError("AI master contains extended very quiet passage; revise composition")
         if any(value==0 for value in quality["instrument_coverage"].values()):raise RuntimeError("AI master missing selected instrument")
     # Release gate checks the decoded delivery file, not the unencoded master.
+    quality["opening_audio_review"]=opening_review(temp) if calm_opening else {"status":"not_applicable"}
+    quality["opening_audio_review"]["correction_db"]=opening_correction_db
     failures=[]
+    if quality["opening_audio_review"]["status"]=="review_required":failures.append("opening peak exceeds calm introduction limit")
     loud=quality["loudness"]
     if loud["status"]!="measured":failures.append("decoded loudness unavailable")
     elif loud["true_peak_dbtp"]>true_peak_limit:failures.append("true peak exceeds delivery limit")
