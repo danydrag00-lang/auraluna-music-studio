@@ -55,15 +55,18 @@ async function composePlan(env, request){
  const lexicon={felt_piano:"felt piano",grand_piano:"grand piano",singing_bowls:"singing bowls?",bansuri:"bansuri",harp:"harp",flute:"flute",cello:"cello",handpan:"handpan",clarinet:"clarinet",oboe:"oboe",bassoon:"bassoon",nylon_guitar:"nylon(?: string)? guitar",rain:"rain",river:"river",ocean:"ocean",forest:"forest"};
  const promptText=request.prompt.toLowerCase();
  const excluded=new Set(),required=new Set();
- const exclusions=[...promptText.matchAll(/(?:^|[.!?;\n])\s*(?:no|without|exclude|avoid)\s+([^.!?;\n]+)/g)].map(m=>m[1]);
- for(const [name,pattern] of Object.entries(lexicon)){
-  if(exclusions.some(clause=>new RegExp("\\b"+pattern+"\\b","i").test(clause)))excluded.add(name);
- }
- // Only enforce positive names from clear use/using/with clauses. Ambiguous
- // mentions are left to the composer, not silently treated as hard constraints.
- const positive=promptText.split(/[.!?;\n]/).filter(x=>!/^\s*(?:no|without|exclude|avoid)\b/.test(x)).map(x=>x.split(/\b(?:without|excluding|but no|avoid|exclude)\b/)[0]);
- for(const [name,pattern] of Object.entries(lexicon)){
-  if(!excluded.has(name)&&positive.some(clause=>new RegExp("\\b(?:using|use|with|featuring)\\b[^.!?;]*\\b"+pattern+"\\b","i").test(clause)))required.add(name);
+ const clauses=promptText.split(/[.!?;\n]/);
+ for(const clause of clauses){
+  const match=/\b(?:no|without|excluding|exclude|avoid)\s+(.+)$/.exec(clause);
+  const negative=match?.[1]||"";
+  const positive=match?clause.slice(0,match.index):clause;
+  for(const [name,pattern] of Object.entries(lexicon)){
+   const regex=new RegExp("\\b"+pattern+"\\b","i");
+   if(regex.test(negative))excluded.add(name);
+   // Avoid matching generic flute inside a specific bamboo/Indian flute name.
+   if(name==="flute"&&/\b(?:bamboo|indian|bansuri)\s+flute\b/.test(positive))continue;
+   if(/\b(?:using|use|with|featuring)\b/.test(positive)&&regex.test(positive))required.add(name);
+  }
  }
  const allNature=/\b(?:no|without)\s+(?:any\s+)?(?:nature sounds?|ambien(?:ce|t sounds?)|background sounds?)\b/i.test(promptText);
  if(allNature)for(const x of nature.slice(1))excluded.add(x);
