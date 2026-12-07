@@ -45,6 +45,20 @@ function validate(r){
  }
  return out;
 }
+// AI-generated musical parameters are strictly data, never executable code.
+async function composePlan(env, request){
+ if(!env.AI)throw Error("Workers AI binding AI is missing");
+ const allowed=instruments.filter(x=>!["clarinet","oboe","bassoon","nylon_guitar"].includes(x)||request.seconds*request.variations<=180);
+ const system="You are an instrumental music composer. Return only a JSON object. Respect explicit exclusions and requested instruments; never silently substitute unavailable instruments. Available instrument IDs: "+allowed.join(", ")+". Available ambience: rain, river, ocean, forest. Schema: {instruments: string[], nature_layers: object mapping ambience to dB from -30 to 0, bpm: integer 30-140, tonic: integer MIDI 48-59, mode: major or minor, progression: array of exactly 8 integers 0-6 representing zero-based scale degrees, motif: array of 5-10 integers 0-6 representing scale degrees, density: integer 1-4, preset: one of "+presets.join(", ")+", unsupported: string[]}. Create original harmonic and melodic ideas, not copies of songs. For unavailable requested sounds put their names in unsupported. Bansuri and singing bowls are recorded phrases, not pitched MIDI voices. Avoid unrequested ambience.";
+ const answer=await env.AI.run("@cf/meta/llama-3.1-8b-instruct",{messages:[{role:"system",content:system},{role:"user",content:request.prompt+"\nRequested duration in seconds: "+request.seconds}],response_format:{type:"json_object"},max_tokens:700,temperature:.45});
+ let plan=answer.response;
+ if(typeof plan==="string")plan=JSON.parse(plan);
+ const ints=(a,min,max,lo,hi)=>Array.isArray(a)&&a.length>=min&&a.length<=max&&a.every(v=>Number.isInteger(v)&&v>=lo&&v<=hi);
+ if(!plan||!Array.isArray(plan.unsupported)||plan.unsupported.some(x=>typeof x!=="string"))throw Error("AI composer returned invalid plan");
+ if(plan.unsupported.length)throw Error("Unavailable instruments or features: "+plan.unsupported.join(", ").slice(0,300));
+ if(!Array.isArray(plan.instruments)||!plan.instruments.length||new Set(plan.instruments).size!==plan.instruments.length||plan.instruments.some(x=>!allowed.includes(x))||!plan.nature_layers||typeof plan.nature_layers!=="object"||Array.isArray(plan.nature_layers)||Object.entries(plan.nature_layers).some(([k,v])=>!nature.slice(1).includes(k)||typeof v!=="number"||!Number.isFinite(v)||v< -30||v>0)||!Number.isInteger(plan.bpm)||plan.bpm<30||plan.bpm>140||!Number.isInteger(plan.tonic)||plan.tonic<48||plan.tonic>59||!["major","minor"].includes(plan.mode)||!ints(plan.progression,8,8,0,6)||!ints(plan.motif,5,10,0,6)||!Number.isInteger(plan.density)||plan.density<1||plan.density>4||!presets.includes(plan.preset))throw Error("AI composer returned invalid musical parameters");
+ return {instruments:plan.instruments,nature_layers:plan.nature_layers,nature:Object.keys(plan.nature_layers)[0]||"none",bpm:plan.bpm,preset:plan.preset,score:{tonic:plan.tonic,mode:plan.mode,progression:plan.progression,motif:plan.motif,density:plan.density}};
+}
 // Kaggle output links can use Kaggle download gateways or Google storage.
 function trustedOutput(value){
  const u=new URL(value);
@@ -82,7 +96,7 @@ export default {async fetch(req,env){
  if(req.method==="OPTIONS")return new Response(null,{status:204,headers});
  const url=new URL(req.url);
  const configured=Boolean(env.KAGGLE_USERNAME&&env.KAGGLE_API_TOKEN&&env.AURALUNA_ACCESS_KEY);
- if(url.pathname==="/"||url.pathname==="/health")return reply({service:"Auraluna",version:"V33-woodwind-beta",customBpm:true,tempoExport:true,nylonGuitar:true,archiveConfigured:Boolean(env.AURALUNA_ARCHIVE),configured,datasetConfigured:Boolean(env.KAGGLE_DATASET),cpuRouting:true});
+ if(url.pathname==="/"||url.pathname==="/health")return reply({service:"Auraluna",version:"V33-woodwind-beta",customBpm:true,tempoExport:true,nylonGuitar:true,aiComposer:Boolean(env.AI),archiveConfigured:Boolean(env.AURALUNA_ARCHIVE),configured,datasetConfigured:Boolean(env.KAGGLE_DATASET),cpuRouting:true});
  if(!configured)return reply({error:"Credentials missing"},503);
  const bucket=env.AURALUNA_ARCHIVE;
  const slug=url.searchParams.get("slug")||"";
@@ -162,7 +176,7 @@ export default {async fetch(req,env){
   }
   if(url.pathname==="/generate"&&req.method==="POST"){
     if(!env.KAGGLE_DATASET||!/^[-a-zA-Z0-9_]+\/[-a-zA-Z0-9_]+$/.test(env.KAGGLE_DATASET))return reply({error:"Configure KAGGLE_DATASET first"},503);
-    let r;try{r=validate(await req.json())}catch(e){return reply({error:e.message},400)}
+    let r;try{const raw=await req.json();if(raw.aiComposer===true){if(typeof raw.prompt!=="string"||!raw.prompt.trim()||raw.prompt.length>2000||raw.extension||raw.regenerate)throw Error("AI composer requires a prompt and a new production");const base=validate({...raw,engine:"studio"});const plan=await composePlan(env,base);r=validate({...raw,...plan,engine:"studio",composition:"thematic",gains:{}});r.score=plan.score;}else r=validate(raw);}catch(e){return reply({error:e.message},400)}
     const slug="auraluna-"+r.job,title=slug.replaceAll("-"," ");
     const natureOnly=Array.isArray(r.instruments)&&r.instruments.length===0&&nature.includes(r.nature)&&r.nature!=="none";
     const needsGpu=r.engine==="aria"&&!natureOnly;
@@ -181,7 +195,7 @@ export default {async fetch(req,env){
     // A script kernel keeps submitted source small; no credentials in notebook source.
     const result=await call("SaveKernel",{slug:env.KAGGLE_USERNAME+"/"+slug,newTitle:title,text:source,language:"python",kernelType:"script",isPrivate:true,enableGpu:needsGpu,enableTpu:false,...(needsGpu?{machineShape:"NvidiaTeslaT4"}:{}),enableInternet:true,datasetDataSources:[env.KAGGLE_DATASET],kernelDataSources:r.extension||r.regenerate?[env.KAGGLE_USERNAME+"/"+(r.extension||r.regenerate).slug]:[],competitionDataSources:[],modelDataSources:[]});
     if(!result.ref&&!result.kernelId)throw Error("Kaggle did not confirm notebook creation");
-    return reply({job:r.job,slug,directStop:Boolean(bucket),version:result.versionNumber??null,status:"submitted",compute:needsGpu?"GPU":"CPU",natureLayers:r.nature_layers??null,aacMode:r.aac_mode,seed:["fast","studio"].includes(r.engine)?(r.seed||r.job):null,seedVariation:r.seed_variation,mastering:r.mastering,tuning:r.tuning,bpm:r.bpm??null,composition:["fast","studio"].includes(r.engine)&&!natureOnly?r.composition:null},202);
+    return reply({job:r.job,slug,directStop:Boolean(bucket),version:result.versionNumber??null,status:"submitted",compute:needsGpu?"GPU":"CPU",natureLayers:r.nature_layers??null,aacMode:r.aac_mode,seed:["fast","studio"].includes(r.engine)?(r.seed||r.job):null,seedVariation:r.seed_variation,mastering:r.mastering,tuning:r.tuning,bpm:r.bpm??null,score:r.score??null,composition:["fast","studio"].includes(r.engine)&&!natureOnly?r.composition:null},202);
   }
 
   if(url.pathname.startsWith("/archive")){
