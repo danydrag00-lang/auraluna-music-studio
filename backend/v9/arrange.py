@@ -178,8 +178,8 @@ def mix_note(bus,x,n,attack,release):
     x=stereo(x[:length]).copy()
     k=min(length//2,max(1,round(attack*SR)))
     r=min(length//2,max(1,round(release*SR)))
-    if k:x[:k]*=np.linspace(0,1,k)[:,None]
-    if r:x[-r:]*=np.linspace(1,0,r)[:,None]**2
+    if k:x[:k]*=(.5-.5*np.cos(np.linspace(0,np.pi,k,dtype=np.float32)))[:,None]
+    if r:x[-r:]*=(.5+.5*np.cos(np.linspace(0,np.pi,r,dtype=np.float32)))[:,None]
     bus[start:start+length]+=x*(n.velocity/127)**.8
 def felt(ns):
     sfz=next((root/"instruments/felt_piano").rglob("*.sfz"))
@@ -195,9 +195,9 @@ def felt(ns):
     for n in ns:
         candidates=[r for r in regions if r[1]<=n.velocity<=r[2]]
         if not candidates:raise RuntimeError("Missing velocity layer")
-        key,lo,hi,path=min(candidates,key=lambda r:abs(r[0]-n.pitch))
+        key,lo,hi,path=min(candidates,key=lambda r:(abs(r[0]-n.pitch),abs((r[1]+r[2])/2-n.velocity)))
         if key!=n.pitch:raise RuntimeError("Missing exact felt piano key "+str(n.pitch))
-        mix_note(bus,load(str(path)),n,.005,.35)
+        mix_note(bus,load(str(path)),n,.012 if a.mood in ("luxury_spa","deep_sleep","meditation") else .005,.75 if a.mood in ("luxury_spa","deep_sleep","meditation") else .35)
     return bus
 def acoustic(name,ns):
     files=[]
@@ -210,12 +210,20 @@ def acoustic(name,ns):
     if not files:raise RuntimeError("No sustained samples for "+name)
     bus=np.zeros((frames,2),np.float32)
     for n in ns:
-        pitch,path=min(files,key=lambda r:(abs(r[0]-n.pitch),"v1" not in r[1].stem))
-        x=load(str(path)).mean(axis=1)
+        nearest=min(abs(p-n.pitch) for p,_ in files)
+        candidates=sorted([(p,path) for p,path in files if abs(p-n.pitch)==nearest],key=lambda r:str(r[1]))
+        # Vary only among equally close authentic recordings; preserve stereo.
+        preferred=[r for r in candidates if re.search(r"(?:_|-)v1(?:_|$)",r[1].stem,re.I)] if n.velocity<45 else candidates
+        pool=preferred or candidates
+        pitch,path=pool[int(rng.integers(len(pool)))]
+        x=load(str(path))
         ratio=2**((n.pitch-pitch)/12)
-        size=min(int((n.end-n.start+.65)*SR),int((len(x)-1)/ratio))
+        size=min(int((n.end-n.start+.85)*SR),int((len(x)-1)/ratio))
         if size<1:continue
-        y=map_coordinates(x,[np.arange(size)*ratio],order=3,mode="nearest")[:,None]
+        if abs(ratio-1)<1e-8:y=x[:size].copy()
+        else:
+            positions=np.arange(size,dtype=np.float64)*ratio
+            y=np.column_stack([map_coordinates(x[:,c],[positions],order=3,mode="nearest") for c in range(x.shape[1])])
         attack=float(rng.uniform(.08,.18)) if name=="flute" else float(rng.uniform(.14,.26))
         release=float(rng.uniform(.40,.65)) if name=="flute" else float(rng.uniform(.55,.85))
         mix_note(bus,y,n,attack,release)
@@ -296,6 +304,31 @@ def clean_track(x,name):
         x[:fade]*=w;x[-fade:]*=w[::-1]
     track_quality[name]={"input_rms_dbfs":10*math.log10(max(energy,1e-12)),"low_mid_fraction_estimate":fraction,"low_mid_cut_db":cut,"peak_dbfs":20*math.log10(max(float(np.max(np.abs(x))),1e-12)),"restoration":restoration,"scope":"Conservative stationary noise restoration, DC/rumble, tonal balance and boundaries"}
     return x
+def soften_transients(x,name):
+    # Linked, gently smoothed gain reduction only on excessive local peaks.
+    # Preserve sample timbre; never synthesise missing acoustic material.
+    if a.mood not in ("luxury_spa","deep_sleep","meditation"):return x
+    step=SR//100
+    count=(len(x)+step-1)//step
+    peaks=np.array([np.max(np.abs(x[i*step:min(len(x),(i+1)*step)])) for i in range(count)])
+    active=peaks[peaks>1e-6]
+    if len(active)<20:return x
+    ref=float(np.percentile(active,90))
+    threshold=max(1e-6,ref*1.25)
+    depth=3.0 if name in ("felt_piano","grand_piano","harp","handpan","nylon_guitar","singing_bowls") else 2.0
+    desired=np.clip(20*np.log10(np.maximum(peaks,1e-9)/threshold),0,depth)
+    smooth=np.zeros_like(desired)
+    for i,d in enumerate(desired):
+        prev=smooth[i-1] if i else 0.
+        smooth[i]=max(d,prev*.88)
+    for i in range(len(smooth)-2,-1,-1):smooth[i]=max(smooth[i],smooth[i+1]*.55)
+    for i in range(count):
+        start=i*step;stop=min(len(x),start+step)
+        end=smooth[min(i+1,count-1)]
+        gain=10**(-np.linspace(smooth[i],end,stop-start,dtype=np.float32)/20)
+        x[start:stop]*=gain[:,None]
+    track_quality[name]["transient_control"]={"max_reduction_db":float(smooth.max()),"reference_peak_dbfs":20*math.log10(ref),"method":"linked local peak attenuation"}
+    return x
 for name,ns in parts.items():
     if name in ("bansuri","singing_bowls"):
         candidates=sorted((root/"instruments"/name).rglob("*.wav"))
@@ -344,7 +377,7 @@ for name,ns in parts.items():
                 if fade:segment[-fade:]*=np.linspace(1,0,fade)[:,None]
                 x[start:start+len(segment)]+=segment
             report[name]=len(starts)
-        x=intro_envelope(place(balance(clean_track(x,name),levels[name])*10**(gains.get(name,0)/20),name),name)
+        x=intro_envelope(place(balance(soften_transients(clean_track(x,name),name),levels[name])*10**(gains.get(name,0)/20),name),name)
         if os.environ.get("AURALUNA_STEMS")=="1":sf.write(out/("stem_"+name+".flac"),x,SR,subtype="PCM_24")
         mix+=x
         continue
@@ -365,7 +398,7 @@ ir=room_rng.normal(size=(len(ir_t),2))*np.exp(-ir_t/(.45 if a.mood=="deep_sleep"
 ir[:int(.018*SR)]=0
 ir=sosfilt(butter(2,4200,fs=SR,output="sos"),ir,axis=0)
 ir/=np.sqrt(np.sum(ir*ir,axis=0))
-for c in range(2):mix[:,c]+=(.025 if a.mood=="deep_sleep" else .06)*fftconvolve(mix[:,c],ir[:,c].astype(np.float32),mode="full")[:frames]
+for c in range(2):mix[:,c]+=(.025 if a.mood=="deep_sleep" else .035 if a.mood=="luxury_spa" else .06)*fftconvolve(mix[:,c],ir[:,c].astype(np.float32),mode="full")[:frames]
 mix=sosfilt(butter(2,25,fs=SR,btype="highpass",output="sos"),mix,axis=0).astype(np.float32)
 mix=balance(mix,-30 if a.mood=="deep_sleep" else -28,4)
 if a.nature!="none":
