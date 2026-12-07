@@ -62,7 +62,7 @@ def seed_for(*parts):return int(hashlib.sha256(":".join(map(str,(creative_seed,*
 if not job_id.isalnum():p.error("Job ID must be alphanumeric")
 job=ROOT/"jobs"/job_id; job.mkdir(parents=True,exist_ok=True)
 manifest=job/"job.json"
-config={"quality_revision":28,"mastering":a.mastering,"seed_variation":a.seed_variation,"seed":creative_seed,"aac_mode":a.aac_mode,"tuning":a.tuning,"nature_layers":a.nature_layers,"composition":a.composition,"engine":a.engine,"preset":a.preset,"seconds":a.seconds,"format":a.format,"variations":a.variations}
+config={"quality_revision":29,"mastering":a.mastering,"seed_variation":a.seed_variation,"seed":creative_seed,"aac_mode":a.aac_mode,"tuning":a.tuning,"nature_layers":a.nature_layers,"composition":a.composition,"engine":a.engine,"preset":a.preset,"seconds":a.seconds,"format":a.format,"variations":a.variations}
 if a.bpm is not None:config['bpm']=a.bpm
 ai_score=json.loads(os.environ['AURALUNA_AI_SCORE']) if 'AURALUNA_AI_SCORE' in os.environ else None
 if ai_score is not None:config['ai_score']=ai_score
@@ -563,6 +563,25 @@ for v in range(1,a.variations+1):
         if quality["loudness"]["status"]!="measured" or quality["loudness"]["true_peak_dbtp"]>true_peak_limit:raise RuntimeError("AI master failed decoded loudness or true peak verification")
         if longest_quiet>20*SR:raise RuntimeError("AI master contains extended very quiet passage; revise composition")
         if any(value==0 for value in quality["instrument_coverage"].values()):raise RuntimeError("AI master missing selected instrument")
+    # Release gate checks the decoded delivery file, not the unencoded master.
+    failures=[]
+    loud=quality["loudness"]
+    if loud["status"]!="measured":failures.append("decoded loudness unavailable")
+    elif loud["true_peak_dbtp"]>true_peak_limit:failures.append("true peak exceeds delivery limit")
+    if longest_quiet>20*SR:failures.append("extended near-silence")
+    if any(value==0 for value in quality["instrument_coverage"].values()):failures.append("missing instrument")
+    if any(x.get("status")!="heuristic_checks_passed" for x in quality["render_review"].values()):failures.append("unresolved rendered-section concerns")
+    if mood and len(quality["render_review"])!=count:failures.append("missing section review")
+    if stats["limited_samples"]>stats["samples"]*.01:failures.append("frequent peak limiting")
+    if a.mastering=="sleep" and loud["status"]=="measured":
+        if not -26<=loud["integrated_lufs"]<=-17:failures.append("sleep loudness outside delivery tolerance")
+        if loud.get("range_lu") is None:failures.append("loudness range unavailable")
+        elif a.seconds>=30 and loud["range_lu"]>14:failures.append("excessive sleep loudness range")
+    quality["release_verification"]={"status":"rejected" if failures else "verified","checks":"decoded duration, loudness, true peak, silence, source licence policy, instrument coverage and render review","failures":failures,"artistic_listening":"not performed","policy_revision":1}
+    if failures:
+        (folder/"quality_rejected.json").write_text(json.dumps(quality,indent=2))
+        temp.unlink(missing_ok=True)
+        raise RuntimeError("Quality release rejected: "+"; ".join(failures))
     os.replace(temp,final)
     (folder/"licences.json").write_text(json.dumps(approved_licences,indent=2))
     quality["source_licence_policy"]={"status":"passed","policy":"CC0 or public domain only","scope":"Declared source records; not independent copyright or model-rights clearance"}
