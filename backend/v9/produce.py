@@ -62,7 +62,7 @@ def seed_for(*parts):return int(hashlib.sha256(":".join(map(str,(creative_seed,*
 if not job_id.isalnum():p.error("Job ID must be alphanumeric")
 job=ROOT/"jobs"/job_id; job.mkdir(parents=True,exist_ok=True)
 manifest=job/"job.json"
-config={"quality_revision":29,"mastering":a.mastering,"seed_variation":a.seed_variation,"seed":creative_seed,"aac_mode":a.aac_mode,"tuning":a.tuning,"nature_layers":a.nature_layers,"composition":a.composition,"engine":a.engine,"preset":a.preset,"seconds":a.seconds,"format":a.format,"variations":a.variations}
+config={"quality_revision":30,"mastering":a.mastering,"seed_variation":a.seed_variation,"seed":creative_seed,"aac_mode":a.aac_mode,"tuning":a.tuning,"nature_layers":a.nature_layers,"composition":a.composition,"engine":a.engine,"preset":a.preset,"seconds":a.seconds,"format":a.format,"variations":a.variations}
 if a.bpm is not None:config['bpm']=a.bpm
 ai_score=json.loads(os.environ['AURALUNA_AI_SCORE']) if 'AURALUNA_AI_SCORE' in os.environ else None
 if ai_score is not None:config['ai_score']=ai_score
@@ -290,7 +290,7 @@ for v in range(1,a.variations+1):
     total=a.seconds*SR
     pos=0
     intermediate=folder/"master.part.flac"
-    normalize_master=a.mastering=="youtube" or ai_score is not None
+    normalize_master=a.mastering in ("sleep","youtube") or ai_score is not None
     target_lufs={"sleep":-20.0,"spa":-18.0,"original":-18.0,"youtube":-16.0}[a.mastering]
     true_peak_limit=-2.0 if ai_score is not None else -1.0
     pre_peak=true_peak_limit-1.0
@@ -400,31 +400,42 @@ for v in range(1,a.variations+1):
     if pos!=total:raise RuntimeError(f"Wrong frame count {pos} != {total}")
     normalization=None
     if normalize_master:
-        # Measure a lossless intermediate, then apply constant gain before the only lossy encode.
-        # Reserve extra peak headroom for codec overshoot. Never compress dynamics to hit a target.
         import re
-        measured=subprocess.run(["ffmpeg","-hide_banner","-nostats","-v","info","-i",str(intermediate),"-af","ebur128=peak=true:framelog=verbose","-f","null","-"],capture_output=True,text=True,check=True)
-        summary=measured.stderr.rsplit("Summary:",1)[-1]
-        loud=re.search(r"I:\s*(-?\d+(?:\.\d+)?)\s*LUFS",summary)
-        peak=re.search(r"Peak:\s*(-?\d+(?:\.\d+)?)\s*dBFS",summary)
-        if not loud or not peak:raise RuntimeError("Cannot measure lossless master for normalization")
-        source_lufs=float(loud.group(1));source_peak=float(peak.group(1))
-        gain=min(12.0,target_lufs-source_lufs,pre_peak-source_peak)
-        normalization={"target_lufs":target_lufs,"input_lufs":source_lufs,"input_true_peak_dbtp":source_peak,"applied_gain_db":gain,"pre_encode_true_peak_budget_dbtp":pre_peak,"peak_constrained":gain<(target_lufs-source_lufs)-0.05}
-        run(["ffmpeg","-y","-loglevel","error","-i",str(intermediate),"-af",f"volume={gain:.6f}dB,aresample=192000,alimiter=limit=0.794328:attack=5:release=100:level=false:latency=true,aresample=48000",*codec,str(temp)],folder/"export.log")
-        # Keep lossless source until decoded true-peak validation passes.
-    # For YouTube, verify codec overshoot and retry from lossless source if necessary.
-    if normalization is not None:
-        for attempt in range(3):
-            check=subprocess.run(["ffmpeg","-hide_banner","-nostats","-v","info","-i",str(temp),"-af","ebur128=peak=true:framelog=verbose","-f","null","-"],capture_output=True,text=True,check=True)
-            match=re.search(r"Peak:\s*(-?\d+(?:\.\d+)?)\s*dBFS",check.stderr.rsplit("Summary:",1)[-1])
-            if not match:raise RuntimeError("Cannot verify true peak")
-            tp=float(match.group(1))
-            if tp<=true_peak_limit:break
-            if attempt==2:raise RuntimeError("Encoded audio exceeds true-peak ceiling after retries")
-            gain-=tp-true_peak_limit+.5
-            run(["ffmpeg","-y","-loglevel","error","-i",str(intermediate),"-af",f"volume={gain:.6f}dB,aresample=192000,alimiter=limit=0.794328:attack=5:release=100:level=false:latency=true,aresample=48000",*codec,str(temp)],folder/"export.log")
-        normalization.update(applied_gain_db=gain,peak_constrained=gain<(target_lufs-source_lufs)-0.05,verified_true_peak_dbtp=tp,limiter_oversampling=4,encoding_attempts=attempt+1)
+        def measure_audio(path,filters=""):
+            af=(filters+"," if filters else "")+"ebur128=peak=true:framelog=verbose"
+            result=subprocess.run(["ffmpeg","-hide_banner","-nostats","-v","info","-i",str(path),"-af",af,"-f","null","-"],capture_output=True,text=True,check=True)
+            summary=result.stderr.rsplit("Summary:",1)[-1]
+            values=[]
+            for pattern in (r"I:\s*(-?\d+(?:\.\d+)?)\s*LUFS",r"Peak:\s*(-?\d+(?:\.\d+)?)\s*dBFS",r"LRA:\s*(-?\d+(?:\.\d+)?)\s*LU"):
+                match=re.search(pattern,summary)
+                if not match:raise RuntimeError("Cannot measure loudness, peak and range")
+                values.append(float(match.group(1)))
+            return values
+        source_lufs,source_peak,source_range=measure_audio(intermediate)
+        dynamics=[]
+        # Only apply progressively stronger, slow stereo-linked compression
+        # when the decoded sleep master fails the range gate. Preserve fades.
+        profiles=[""] if a.mastering!="sleep" or a.seconds<30 else [
+            "",
+            "acompressor=threshold=0.025:ratio=2:attack=120:release=1500:knee=4:detection=rms:link=maximum",
+            "acompressor=threshold=0.012:ratio=3:attack=100:release=1800:knee=4:detection=rms:link=maximum"]
+        accepted=False
+        for profile_index,profile in enumerate(profiles):
+            adjusted_lufs,adjusted_peak,_=measure_audio(intermediate,profile) if profile else (source_lufs,source_peak,source_range)
+            gain=min(12.0,target_lufs-adjusted_lufs,pre_peak-adjusted_peak)
+            for attempt in range(3):
+                filters=(profile+"," if profile else "")+f"volume={gain:.6f}dB,aresample=192000,alimiter=limit=0.794328:attack=5:release=100:level=false:latency=true,aresample=48000"
+                run(["ffmpeg","-y","-loglevel","error","-i",str(intermediate),"-af",filters,*codec,str(temp)],folder/"export.log")
+                out_lufs,tp,out_range=measure_audio(temp)
+                if tp<=true_peak_limit:break
+                if attempt==2:raise RuntimeError("Encoded audio exceeds true-peak ceiling after retries")
+                gain-=tp-true_peak_limit+.5
+            dynamics.append({"profile":profile_index,"decoded_lufs":out_lufs,"decoded_range_lu":out_range,"decoded_true_peak_dbtp":tp,"encoding_attempts":attempt+1})
+            if a.mastering!="sleep" or a.seconds<30 or (out_range<=14 and -26<=out_lufs<=-17):
+                accepted=True
+                break
+            print(f"Sleep mastering revision {profile_index+1}: decoded LRA {out_range:.1f} LU; revising dynamics",flush=True)
+        normalization={"target_lufs":target_lufs,"input_lufs":source_lufs,"input_true_peak_dbtp":source_peak,"input_range_lu":source_range,"applied_gain_db":gain,"pre_encode_true_peak_budget_dbtp":pre_peak,"peak_constrained":gain<(target_lufs-adjusted_lufs)-0.05,"verified_true_peak_dbtp":tp,"limiter_oversampling":4,"encoding_attempts":sum(x["encoding_attempts"] for x in dynamics),"dynamics_revisions":dynamics,"dynamics_gate_passed":accepted}
         intermediate.unlink()
     # Verify the encoded audio by decoding it in bounded blocks; never load an hour into RAM.
     decoded_frames=0; decoded_peak=0.0; decoded_energy=0.0; quiet_run=0; longest_quiet=0
