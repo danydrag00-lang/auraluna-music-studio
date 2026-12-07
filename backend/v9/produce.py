@@ -62,7 +62,7 @@ def seed_for(*parts):return int(hashlib.sha256(":".join(map(str,(creative_seed,*
 if not job_id.isalnum():p.error("Job ID must be alphanumeric")
 job=ROOT/"jobs"/job_id; job.mkdir(parents=True,exist_ok=True)
 manifest=job/"job.json"
-config={"quality_revision":25,"mastering":a.mastering,"seed_variation":a.seed_variation,"seed":creative_seed,"aac_mode":a.aac_mode,"tuning":a.tuning,"nature_layers":a.nature_layers,"composition":a.composition,"engine":a.engine,"preset":a.preset,"seconds":a.seconds,"format":a.format,"variations":a.variations}
+config={"quality_revision":26,"mastering":a.mastering,"seed_variation":a.seed_variation,"seed":creative_seed,"aac_mode":a.aac_mode,"tuning":a.tuning,"nature_layers":a.nature_layers,"composition":a.composition,"engine":a.engine,"preset":a.preset,"seconds":a.seconds,"format":a.format,"variations":a.variations}
 if a.bpm is not None:config['bpm']=a.bpm
 ai_score=json.loads(os.environ['AURALUNA_AI_SCORE']) if 'AURALUNA_AI_SCORE' in os.environ else None
 if ai_score is not None:config['ai_score']=ai_score
@@ -286,11 +286,19 @@ for v in range(1,a.variations+1):
     eq_report={"enabled":eq_enabled,"method":"adaptive subtractive band EQ","bands":[]}
     if eq_enabled:
         from scipy.signal import butter,sosfilt
+        eq_report["input_band_energy"]={}
+        eq_report["output_band_energy"]={}
+        diagnostic_sos=butter(2,[200,500],btype="bandpass",fs=SR,output="sos")
+        diagnostic_state=[np.zeros((len(diagnostic_sos),2,2)) for _ in range(2)]
+        diagnostic_energy=np.zeros((2,2),dtype=np.float64)
+        def measure_band(x,index):
+            filtered,diagnostic_state[index]=sosfilt(diagnostic_sos,x,axis=0,zi=diagnostic_state[index])
+            diagnostic_energy[index]+=[np.sum(filtered*filtered,dtype=np.float64),np.sum(x*x,dtype=np.float64)]
         eq_bands=[]
         for name,lo,hi,threshold,max_cut in [
             ("sub_bass",20,80,.45,2.0),
-            ("low_mid",180,420,.55,2.0),
-            ("presence",2500,5500,.23,2.5 if a.mastering=="sleep" else 1.5),
+            ("low_mid",180,550,.34 if a.mastering=="sleep" else .45,4.5 if a.mastering=="sleep" else 3.0),
+            ("presence",2500,5500,.32,1.5),
             ("high",6500,14000,.18,1.5)]:
             sos=butter(2,[lo,hi],btype="bandpass",fs=SR,output="sos")
             eq_bands.append({"name":name,"hz":[lo,hi],"threshold":threshold,"max_cut_db":max_cut,"sos":sos,"zi":np.zeros((len(sos),2,2)),"gain":0.,"max_applied_cut_db":0.})
@@ -326,7 +334,10 @@ for v in range(1,a.variations+1):
                 contribution=loop[ix%len(loop)]*modulation[:,None]*(10**(layers[name]/20)/layer_scale)
                 if name in nature_writers:nature_writers[name].write(contribution)
                 x+=contribution
-            if eq_enabled:x=adaptive_eq(x)
+            if eq_enabled:
+                measure_band(x,0)
+                x=adaptive_eq(x)
+                measure_band(x,1)
             fade=np.minimum(np.minimum(ix/(fade_in*SR),(total-1-ix)/(fade_out*SR)),1).clip(0,1)
             x*=fade[:,None]*(10**(master_gain/20))
             limit=10**(peak_ceiling/20)
@@ -489,6 +500,10 @@ for v in range(1,a.variations+1):
     quality["tuning"]={"mode":a.tuning,"pitch_ratio":pitch_ratio,"nominal_a4_hz":440*pitch_ratio if mood else None,"nominal_c5_hz":440*2**(3/12)*pitch_ratio if mood else None,"scope":"Instrument mix only; recorded sources may deviate from concert pitch. Nature sounds unchanged."}
     quality["export"]={"format":a.format,"codec":"AAC-LC" if a.format=="m4a" else a.format.upper(),"encoding_mode":("vbr" if a.aac_mode=="vbr" else "target_bitrate") if a.format=="m4a" else "standard","vbr_quality":1.5 if a.format=="m4a" and a.aac_mode=="vbr" else None,"target_kbps":(192 if a.aac_mode=="balanced" else 256) if a.format=="m4a" and a.aac_mode!="vbr" else 320 if a.format=="mp3" else None,"file_bytes":temp.stat().st_size,"average_file_kbps":temp.stat().st_size*8/(a.seconds*1000)}
     if eq_enabled:
+        for index,label in enumerate(("input_band_energy","output_band_energy")):
+            eq_report[label]={"band_hz":[200,500],"estimated_fraction":float(diagnostic_energy[index,0]/max(diagnostic_energy[index,1],1e-12))}
+        if eq_report["output_band_energy"]["estimated_fraction"]>.65:
+            quality["warnings"].append("Persistent low-mid tonal concentration: audition individual instruments; not proof of noise.")
         eq_report["bands"]=[{k:b[k] for k in ("name","hz","max_cut_db","max_applied_cut_db")} for b in eq_bands]
     quality["equalisation"]=eq_report
     quality["mastering"]={"profile":a.mastering,"gain_db":master_gain,"sample_ceiling_dbfs":peak_ceiling,"fade_in_seconds":fade_in,"fade_out_seconds":fade_out,"scope":"Gain, soft sample peak shaping and fades; YouTube additionally uses peak-constrained constant-gain normalization; YouTube uses 4x oversampled limiting and decoded peak verification."}
