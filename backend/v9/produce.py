@@ -62,7 +62,7 @@ def seed_for(*parts):return int(hashlib.sha256(":".join(map(str,(creative_seed,*
 if not job_id.isalnum():p.error("Job ID must be alphanumeric")
 job=ROOT/"jobs"/job_id; job.mkdir(parents=True,exist_ok=True)
 manifest=job/"job.json"
-config={"quality_revision":24,"mastering":a.mastering,"seed_variation":a.seed_variation,"seed":creative_seed,"aac_mode":a.aac_mode,"tuning":a.tuning,"nature_layers":a.nature_layers,"composition":a.composition,"engine":a.engine,"preset":a.preset,"seconds":a.seconds,"format":a.format,"variations":a.variations}
+config={"quality_revision":25,"mastering":a.mastering,"seed_variation":a.seed_variation,"seed":creative_seed,"aac_mode":a.aac_mode,"tuning":a.tuning,"nature_layers":a.nature_layers,"composition":a.composition,"engine":a.engine,"preset":a.preset,"seconds":a.seconds,"format":a.format,"variations":a.variations}
 if a.bpm is not None:config['bpm']=a.bpm
 ai_score=json.loads(os.environ['AURALUNA_AI_SCORE']) if 'AURALUNA_AI_SCORE' in os.environ else None
 if ai_score is not None:config['ai_score']=ai_score
@@ -84,6 +84,35 @@ layers=json.loads(a.nature_layers) if a.nature_layers is not None else ({nature:
 if not isinstance(layers,dict) or any(k not in {"rain","river","ocean","forest"} or type(v) not in (int,float) or not math.isfinite(v) or not -30<=v<=6 for k,v in layers.items()):p.error("Invalid nature mixer")
 if not mood and not layers:p.error("Select at least one sound source")
 if not mood and a.tuning!="standard":p.error("Tuning requires instruments")
+# Fail closed: every selectable recording in a used category must have a
+# matching no-attribution licence; unselected categories are irrelevant.
+free_licenses={"CC0","CC0 1.0","CC0-1.0","Public domain"}
+def free_record(d):
+    return isinstance(d,dict) and d.get("license") in free_licenses and d.get("commercial_use") is True and not d.get("attribution_required") and bool(d.get("source") or d.get("source_url") or d.get("url"))
+def check_asset_licences():
+    entries=[(f.stem,json.loads(f.read_text())) for f in sorted((ROOT/"licenses").glob("*.json"))]
+    selected=[]
+    categories=["instruments/"+n for n in (instruments or "").split(",") if n]+["nature/"+n for n in layers]
+    for category in categories:
+        group,name=category.split("/")
+        folder=ROOT/category
+        candidates=[x for x in folder.rglob("*") if x.is_file() and x.suffix.lower() in (".wav",".sf2",".sfz",".flac",".ogg",".aif",".aiff")]
+        if not candidates:raise RuntimeError("CC0 policy: missing audio assets for "+name)
+        bank=[d for stem,d in entries if group=="instruments" and stem==name and not d.get("file") and not d.get("path")]
+        exact=[(stem,d) for stem,d in entries if d.get("category")==category]
+        if bank:
+            if not all(free_record(d) for d in bank):raise RuntimeError("CC0 policy: attribution-required or unverified bank: "+name)
+            selected.extend(bank)
+        for path in candidates:
+            matches=[d for stem,d in exact if d.get("file")==str(path.relative_to(ROOT)) or stem==path.stem or d.get("id")==path.stem]
+            if matches:
+                if not all(free_record(d) for d in matches):raise RuntimeError("CC0 policy: restricted recording "+path.name)
+                selected.extend(matches)
+            elif not bank:raise RuntimeError("CC0 policy: no matching licence for "+path.name)
+    if not selected:raise RuntimeError("CC0 policy: no source licence records")
+    return [json.loads(x) for x in sorted(set(json.dumps(d,sort_keys=True) for d in selected))]
+approved_licences=check_asset_licences()
+
 pitch_ratio={"standard":1.0,"a432":432/440,"c528":528/(440*2**(3/12))}[a.tuning]
 if pitch_ratio!=1:
     filters=subprocess.run(["ffmpeg","-hide_banner","-filters"],capture_output=True,text=True,check=True).stdout
@@ -482,12 +511,9 @@ for v in range(1,a.variations+1):
         if longest_quiet>20*SR:raise RuntimeError("AI master contains extended very quiet passage; revise composition")
         if any(value==0 for value in quality["instrument_coverage"].values()):raise RuntimeError("AI master missing selected instrument")
     os.replace(temp,final)
-    records=[]
-    for f in (ROOT/"licenses").glob("*.json"):
-        d=json.loads(f.read_text())
-        if (instruments and f.stem in instruments.split(",")) or (instruments and d.get("category","").removeprefix("instruments/") in instruments.split(",")) or d.get("category") in {"nature/"+name for name in layers}:records.append(d)
-    (folder/"licences.json").write_text(json.dumps(records,indent=2))
-    done.write_text(json.dumps({"engine":a.engine if mood else "nature","composition":a.composition if mood and a.engine in ("fast","studio") else None,"seconds":a.seconds,"sample_rate":SR,"file":final.name,"quality":quality,"licence_note":"Review source attribution and model output rights; no legal clearance guarantee."},indent=2))
+    (folder/"licences.json").write_text(json.dumps(approved_licences,indent=2))
+    quality["source_licence_policy"]={"status":"passed","policy":"CC0 or public domain only","scope":"Declared source records; not independent copyright or model-rights clearance"}
+    done.write_text(json.dumps({"engine":a.engine if mood else "nature","composition":a.composition if mood and a.engine in ("fast","studio") else None,"seconds":a.seconds,"sample_rate":SR,"file":final.name,"quality":quality,"licence_note":"Selected source records passed CC0/public-domain policy; model output rights and copyright claims are not guaranteed."},indent=2))
     for section in folder.glob("section_*.flac"):section.unlink()
     print(f"PERF final mix and export: {time.monotonic()-export_started:.1f}s",flush=True)
     print("COMPLETE:",final,flush=True)
