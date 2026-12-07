@@ -62,7 +62,7 @@ def seed_for(*parts):return int(hashlib.sha256(":".join(map(str,(creative_seed,*
 if not job_id.isalnum():p.error("Job ID must be alphanumeric")
 job=ROOT/"jobs"/job_id; job.mkdir(parents=True,exist_ok=True)
 manifest=job/"job.json"
-config={"quality_revision":27,"mastering":a.mastering,"seed_variation":a.seed_variation,"seed":creative_seed,"aac_mode":a.aac_mode,"tuning":a.tuning,"nature_layers":a.nature_layers,"composition":a.composition,"engine":a.engine,"preset":a.preset,"seconds":a.seconds,"format":a.format,"variations":a.variations}
+config={"quality_revision":28,"mastering":a.mastering,"seed_variation":a.seed_variation,"seed":creative_seed,"aac_mode":a.aac_mode,"tuning":a.tuning,"nature_layers":a.nature_layers,"composition":a.composition,"engine":a.engine,"preset":a.preset,"seconds":a.seconds,"format":a.format,"variations":a.variations}
 if a.bpm is not None:config['bpm']=a.bpm
 ai_score=json.loads(os.environ['AURALUNA_AI_SCORE']) if 'AURALUNA_AI_SCORE' in os.environ else None
 if ai_score is not None:config['ai_score']=ai_score
@@ -231,6 +231,34 @@ for v in range(1,a.variations+1):
                         if metrics["peak_dbfs"]>0:raise RuntimeError("Overloaded instrument: "+name)
                     source=ensemble/"ensemble.flac"
                     if not valid(source,section_seconds*SR):raise RuntimeError("Invalid section")
+                    # Evaluate actual rendered PCM, not just the MIDI plan.
+                    from scipy.signal import welch
+                    audio,_=sf.read(source,dtype="float32",always_2d=True)
+                    hz,psd=welch(audio,fs=SR,nperseg=8192,axis=0)
+                    spectrum=psd.sum(axis=1);energy=max(float(spectrum.sum()),1e-20)
+                    low_mid=float(spectrum[(hz>=200)&(hz<500)].sum()/energy)
+                    high=float(spectrum[hz>=4000].sum()/energy)
+                    rms=np.sqrt(np.mean(audio[:len(audio)//4800*4800].reshape(-1,4800,2)**2,axis=(1,2)))
+                    active=rms[rms>max(float(np.max(rms))*.04,1e-8)]
+                    changes=np.abs(np.diff(20*np.log10(np.maximum(rms,1e-8))))
+                    jumps=float(np.mean(changes>12)) if changes.size else 0.
+                    review={"low_mid_fraction":low_mid,"high_frequency_fraction":high,"abrupt_level_change_fraction":jumps,"active_fraction":float(len(active)/max(len(rms),1)),"attempt":attempt+1,"method":"PCM spectral and dynamics heuristics; not subjective listening"}
+                    concerns=[]
+                    if mood=="deep_sleep":
+                        if low_mid>.78 and len(expected)>1:concerns.append("congested register")
+                        if high>.22:concerns.append("excessive upper-frequency energy")
+                        if jumps>.18:concerns.append("abrupt dynamics")
+                    review["concerns"]=concerns
+                    if concerns and ai_score is not None and attempt<2:
+                        # Preserve the user-selected sources and harmonic plan;
+                        # revise arrangement dynamics and spacing for next render.
+                        env["AURALUNA_QUALITY_REVISION"]=str(attempt+1)
+                        env["AURALUNA_MOTIF_SEED"]=str(seed_for(musical_v,i,attempt+1,"quality"))
+                        print("Audio review retry:",", ".join(concerns),flush=True)
+                        continue
+                    review["status"]="review_required" if concerns else "heuristic_checks_passed"
+                    del audio
+
                     if pitch_ratio!=1:
                         shifted=ensemble/"tuned.flac"
                         frames=section_seconds*SR
@@ -246,7 +274,7 @@ for v in range(1,a.variations+1):
                     for stem in ensemble.glob("stem_*.flac"):
                         if not valid(stem,section_seconds*SR):raise RuntimeError("Invalid acoustic stem")
                         shutil.copy2(stem,folder/stem.name)
-                    state["sections"][key]={"signature":signature,"fingerprint":fingerprint,"similarity":maximum,"instrument_events":rendered,"track_quality":track_quality,"file":str(dest.relative_to(job))}
+                    state["sections"][key]={"signature":signature,"fingerprint":fingerprint,"similarity":maximum,"instrument_events":rendered,"track_quality":track_quality,"audio_review":review,"file":str(dest.relative_to(job))}
                     save();break
                 except (subprocess.CalledProcessError,RuntimeError,ValueError):
                     if attempt==2:raise
@@ -502,6 +530,9 @@ for v in range(1,a.variations+1):
     quality["audio_repetition"]={"method":"12-second log-spectral change cosine similarity","scan_stride_seconds":stride,"comparisons":comparisons,"max_similarity":max_similarity,"candidate_matches":len(matches),"examples":[{"first_seconds":a,"second_seconds":b,"similarity":round(score,4)} for score,a,b in matches[:5]],"scope":"Heuristic on final decoded audio; longer tracks use wider scan intervals, which can miss repetitions. Not proof of duplicate passages or artistic quality."}
     if matches and mood and a.composition=="independent":quality["warnings"].append("Audio analysis found similar spectral-change passages; listen at the reported timestamps.")
     quality["instrument_coverage"]={name:sum(int(x.get("instrument_events",{}).get(name,0)>0) for k,x in state["sections"].items() if k.startswith(f"{v}:")) for name in (instruments.split(",") if instruments else [])}
+    quality["render_review"]={k:x.get("audio_review",{}) for k,x in state["sections"].items() if k.startswith(f"{v}:")}
+    if any(x.get("status")=="review_required" for x in quality["render_review"].values()):
+        quality["warnings"].append("Automated render review found remaining musical concerns; audition before publication.")
     quality["individual_track_diagnostics"]={k:x.get("track_quality",{}) for k,x in state["sections"].items() if k.startswith(f"{v}:")}
     quality["recorded_layers"]={"bansuri":"original-pitch recorded excerpts; repetition possible" if instruments and "bansuri" in instruments.split(",") else None,"nature":"crossfaded recordings with varied starting phase and gentle level variation" if layers else None}
     quality["tuning"]={"mode":a.tuning,"pitch_ratio":pitch_ratio,"nominal_a4_hz":440*pitch_ratio if mood else None,"nominal_c5_hz":440*2**(3/12)*pitch_ratio if mood else None,"scope":"Instrument mix only; recorded sources may deviate from concert pitch. Nature sounds unchanged."}
