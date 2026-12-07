@@ -133,7 +133,8 @@ if intro_enabled:
             if opening:
                 first=min(opening,key=lambda n:(abs(n.pitch-65),n.start))
                 start=min(n.start for n in opening)
-                first.start=start;first.end=max(start+.05,min(first.end,start+2.5))
+                first_duration=max(.15,min(3.2,first.end-first.start))
+                first.start=start;first.end=min(a.seconds,start+first_duration)
                 first.velocity=min(first.velocity,34)
                 parts[name]=[first]+[n for n in ns if n.start>=min(4.,span*.45)]
         else:
@@ -147,11 +148,15 @@ if intro_enabled:
 def intro_envelope(x,name):
     if not intro_enabled:return x
     delay=int(intro_delays.get(name,0.)*SR)
-    fade=min(int((2.5 if name==lead else 4.)*SR),max(0,len(x)-delay))
+    # Lead already receives a master fade; avoid multiplying two long fades.
+    fade=min(int((.35 if name==lead else min(3.,a.seconds*.12))*SR),max(0,len(x)-delay))
     x[:delay]=0
     if fade:
         w=(.5-.5*np.cos(np.linspace(0,np.pi,fade,dtype=np.float32)))[:,None]
         x[delay:delay+fade]*=w
+    post_rms=float(np.sqrt(np.mean(x*x,dtype=np.float64)))
+    track_quality[name]["post_opening_rms_dbfs"]=20*math.log10(max(post_rms,1e-12))
+    if post_rms<10**(-85/20):raise RuntimeError("Instrument silent after opening envelope: "+name)
     track_quality[name]["opening_delay_seconds"]=delay/SR
     track_quality[name]["opening_fade_seconds"]=fade/SR
     return x
