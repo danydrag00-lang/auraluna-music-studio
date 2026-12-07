@@ -105,6 +105,54 @@ if a.engine=="studio":
         t=max(0.,float(t));end=min(float(a.seconds),t+float(d))
         if end>t:track.notes.append(pretty_midi.Note(int(np.clip(v,28,65)),int(p),t,end))
     def pc(d):return (key+scale[d%7])%12
+    if a.mood=="luxury_spa":
+        # Signature spa score: a lyrical foreground, broken-chord support,
+        # four-bar question/answer phrasing and deliberate breathing space.
+        # Honour AI harmony, motif, mode and explicit tempo.
+        track.name="Luxury Spa Signature"
+        previous=[key+12,key+16,key+19]
+        last=key+19
+        import itertools
+        for i in range(bars):
+            t=float(edges[i]);length=float(edges[i+1]-t)
+            if length<=.04:continue
+            degree=int(progression[(i+(section//2 if thematic else 0))%len(progression)])
+            if i==0 and section==0:degree=0
+            if i==bars-1 and section==sections-1:degree=0
+            chord=[degree,degree+2,degree+4,degree+8]
+            phase=i%4
+            arc=math.sin(math.pi*(phase+.5)/4)
+            soft=2*arc
+            # Middle register root, not an emphatic low octave.
+            bass=min((p for p in range(48,61) if p%12==pc(degree)),key=lambda p:abs(p-53))
+            options=[[p for p in range(53,73) if p%12==pc(d)] for d in chord[1:]]
+            voicings=[sorted(v) for v in itertools.product(*options) if len(set(v))==3 and max(v)-min(v)<=16]
+            voices=min(voicings,key=lambda v:sum(abs(x-y) for x,y in zip(v,previous))) if voicings else sorted(o[0] for o in options)
+            previous=voices
+            # Begin with the melody; support arrives after it has spoken.
+            first_bar=i==0 and section==0
+            slots=(.04,.37,.65) if phase in (0,1) else (.08,.46) if phase==2 else (.10,)
+            if ai_score:slots=slots[:max(1,min(3,ai_score["density"]))]
+            if revision:slots=slots[:2]
+            for j,slot in enumerate(slots):
+                motion=int(motif[(phase*2+j+(section//2 if thematic else 0))%len(motif)])
+                target=min(chord[:3],key=lambda d:min((d-motion)%7,(motion-d)%7))
+                if phase==3 or (i==bars-1 and section==sections-1):target=degree
+                candidates=[p for p in range(62,80) if p%12==pc(target)]
+                pitch=min(candidates,key=lambda p:abs(p-last)+.25*abs(p-70)+float(rng.uniform(0,.5)))
+                last=pitch
+                next_slot=slots[j+1] if j+1<len(slots) else .91
+                duration=length*max(.09,min(.62,next_slot-slot-.055))
+                if i==bars-1 and j==len(slots)-1:duration=length*(1-slot)
+                note(pitch,t+length*slot,duration,43+soft+rng.uniform(-1.5,1.5))
+            note(bass,t+length*(.48 if first_bar else .12),length*(.38 if first_bar else .70),30+soft)
+            for j,pitch in enumerate(voices[:2] if phase==3 or revision else voices):
+                offset=(.56 if first_bar else .23)+j*.13
+                if offset<.88:note(pitch,t+length*offset,length*min(.45,.94-offset),31+soft+rng.uniform(-1,1))
+        midi.instruments.append(track)
+        midi.write(str(out/"arrangement.mid"))
+        print("LUXURY SPA SIGNATURE MIDI READY:",out/"arrangement.mid",flush=True)
+        raise SystemExit(0)
     for i in range(bars):
         t=float(edges[i]);length=float(edges[i+1]-t)
         arc=math.sin(math.pi*(section+(i+.5)/bars)/sections)
