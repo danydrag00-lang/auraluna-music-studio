@@ -62,7 +62,7 @@ def seed_for(*parts):return int(hashlib.sha256(":".join(map(str,(creative_seed,*
 if not job_id.isalnum():p.error("Job ID must be alphanumeric")
 job=ROOT/"jobs"/job_id; job.mkdir(parents=True,exist_ok=True)
 manifest=job/"job.json"
-config={"quality_revision":32,"mastering":a.mastering,"seed_variation":a.seed_variation,"seed":creative_seed,"aac_mode":a.aac_mode,"tuning":a.tuning,"nature_layers":a.nature_layers,"composition":a.composition,"engine":a.engine,"preset":a.preset,"seconds":a.seconds,"format":a.format,"variations":a.variations}
+config={"quality_revision":33,"mastering":a.mastering,"seed_variation":a.seed_variation,"seed":creative_seed,"aac_mode":a.aac_mode,"tuning":a.tuning,"nature_layers":a.nature_layers,"composition":a.composition,"engine":a.engine,"preset":a.preset,"seconds":a.seconds,"format":a.format,"variations":a.variations}
 if a.bpm is not None:config['bpm']=a.bpm
 ai_score=json.loads(os.environ['AURALUNA_AI_SCORE']) if 'AURALUNA_AI_SCORE' in os.environ else None
 if ai_score is not None:config['ai_score']=ai_score
@@ -614,6 +614,16 @@ for v in range(1,a.variations+1):
         if not -26<=loud["integrated_lufs"]<=-17:failures.append("sleep loudness outside delivery tolerance")
         if loud.get("range_lu") is None:failures.append("loudness range unavailable")
         elif a.seconds>=30 and loud["range_lu"]>14:failures.append("excessive sleep loudness range")
+    if ai_score is not None and isinstance(ai_score.get("promptConstraints"),dict):
+        constraints=ai_score["promptConstraints"]
+        actual=set(quality["instrument_coverage"])|set(layers)
+        missing=sorted(set(constraints.get("required",[]))-actual)
+        forbidden=sorted(set(constraints.get("excluded",[]))&actual)
+        tempo_ok=constraints.get("exactBpm") is None or constraints["exactBpm"]==a.bpm
+        quality["prompt_compliance"]={"status":"passed" if not missing and not forbidden and tempo_ok else "failed","required":constraints.get("required",[]),"excluded":constraints.get("excluded",[]),"rendered_sources":sorted(actual),"missing":missing,"forbidden":forbidden,"planned_bpm":a.bpm,"tempo_constraint_met":tempo_ok,"scope":"Literal prompt constraints checked against renderer manifest and configured tempo, not acoustic recognition"}
+        if missing or forbidden or not tempo_ok:failures.append("explicit prompt constraints not met")
+    elif ai_score is not None:
+        quality["prompt_compliance"]={"status":"not_available","scope":"Worker did not provide explicit prompt constraints"}
     quality["release_verification"]={"status":"rejected" if failures else "verified","checks":"decoded duration, loudness, true peak, silence, source licence policy, instrument coverage and render review","failures":failures,"artistic_listening":"not performed","policy_revision":1}
     if failures:
         (folder/"quality_rejected.json").write_text(json.dumps(quality,indent=2))
