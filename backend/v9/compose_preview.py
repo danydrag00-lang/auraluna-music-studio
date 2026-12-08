@@ -127,7 +127,7 @@ if a.engine=="studio":
             if i%2==0 or i==bars-1:
                 note(bass,t+length*.37,length*.58,28+2*arc)
             if i%4==1 and not revision:
-                support=min((p for p in range(55,65) if p%12==pc(degree+4)),key=lambda p:abs(p-60))
+                support=min((p for p in range(55,67) if p%12==pc(degree+4)),key=lambda p:abs(p-60))
                 if support!=pitch:note(support,t+length*.60,length*.34,29)
         midi.instruments.append(track)
         midi.write(str(out/"arrangement.mid"))
