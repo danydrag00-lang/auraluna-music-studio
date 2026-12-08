@@ -35,165 +35,177 @@ if not notes or max(n.end for n in notes)<a.seconds*.8: raise RuntimeError("Sour
 frames=a.seconds*SR
 def note(p,s,e,v):
     return pm.Note(int(v),int(p),float(s),float(min(e,a.seconds)))
-roles={"steinway_b":"grand_piano","concert_harp":"harp","orchestral_flute":"flute","cello_section":"cello"}
-parts={n:[] for n in dict.fromkeys(roles.get(n,n) for n in names)}
-for name in ("felt_piano","grand_piano","upright_piano"):
-    if name in parts: parts[name]=[note(n.pitch,n.start,n.end,n.velocity) for n in notes]
-if os.environ.get("AURALUNA_REGENERATE")=="1":
+trained_ensemble=os.environ.get("AURALUNA_TRAINED_ENSEMBLE")=="1"
+if trained_ensemble:
+    from trained_instruments import PROGRAMS
+    if any(n not in PROGRAMS for n in names):
+        raise ValueError("Selected instrument does not support independent trained MIDI")
+    if len({PROGRAMS[n] for n in names})!=len(names):
+        raise ValueError("Select only one acoustic variant per MIDI instrument")
+    parts={n:[note(v.pitch,v.start,v.end,v.velocity) for t in original.instruments if not t.is_drum and t.program==PROGRAMS[n] for v in t.notes if v.start<a.seconds] for n in names}
+    if any(not ns for ns in parts.values()):
+        raise RuntimeError("Missing independent trained instrument track")
+    style=os.environ.get("AURALUNA_FLUTE_STYLE")
+else:
+    roles={"steinway_b":"grand_piano","concert_harp":"harp","orchestral_flute":"flute","cello_section":"cello"}
+    parts={n:[] for n in dict.fromkeys(roles.get(n,n) for n in names)}
     for name in ("felt_piano","grand_piano","upright_piano"):
-        if name in parts:
-            parts[name]=[note(n.pitch,max(0,n.start+float(rng.uniform(-.025,.025))),max(n.start+.05,n.end+float(rng.uniform(-.04,.04))),int(np.clip(n.velocity+rng.integers(-4,5),28,68))) for n in notes if n.start<a.seconds-.05]
-last=69
-if "handpan" in parts:
-    import fluidsynth
-    synth=fluidsynth.Synth(gain=.8,samplerate=SR)
-    sfid=synth.sfload(str(next((root/"instruments/handpan").rglob("*.sf2"))))
-    synth.program_select(0,sfid,0,0)
-    playable=[]
-    for pitch in range(36,89):
-        synth.all_sounds_off(0); synth.noteon(0,pitch,65)
-        x=np.asarray(synth.get_samples(12000),dtype=np.float32)
-        if np.sqrt(np.mean(x*x))>15:playable.append(pitch)
-    synth.delete()
-    if not playable:raise RuntimeError("No playable handpan keys")
-    for t in np.cumsum(rng.uniform(2.8,4.5,size=int(a.seconds/2)+1)):
-        if t>=a.seconds-1:break
-        active=[n for n in notes if n.start<t+1 and n.end>t]
-        compatible=[p for p in playable if any(p%12==n.pitch%12 for n in active)]
-        if not compatible:continue
-        pitch=int(rng.choice(compatible))
-        parts["handpan"].append(note(pitch,t,t+float(rng.uniform(2.0,3.0)),rng.integers(38,49)))
-for t in np.arange(0,a.seconds-1,4):
-    active=[n for n in notes if n.start<t+1.2 and n.end>t]
-    if not active: continue
-    bass=min(n.pitch for n in active)
-    pcs=set(n.pitch%12 for n in active)
-    if "cello" in parts:
-        pitch=next(p for p in range(40,52) if p%12==bass%12)
-        parts["cello"].append(note(pitch,t+.15,t+3.5,rng.integers(35,45)))
-    if "flute" in parts and (not parts["flute"] or rng.random()<(.60 if a.mood=="deep_sleep" else .78)):
-        choices=[p for p in range(65,82) if p%12 in pcs]
-        pitch=min(choices,key=lambda p:abs(p-last)+rng.uniform(0,4))
-        parts["flute"].append(note(pitch,t+.6,t+float(rng.uniform(2.5,3.4)),rng.integers(39,49))); last=pitch
-    for wind,lo,hi in (("clarinet",55,77),("oboe",60,80),("bassoon",40,65)):
-        if wind not in parts:continue
-        if parts[wind] and rng.random()<.25:continue
-        candidates=[p for p in range(lo,hi) if p%12 in pcs]
-        if wind=="bassoon":candidates=[p for p in candidates if p%12==bass%12] or candidates
-        if candidates:
-            prior=parts[wind][-1].pitch if parts[wind] else (lo+hi)//2
-            pitch=min(candidates,key=lambda p:abs(p-prior)+rng.uniform(0,3))
-            parts[wind].append(note(pitch,t+.45,t+2.9,rng.integers(32,49)))
-    for guitar_name in ("nylon_guitar","steel_guitar"):
-        if guitar_name not in parts:continue
-        # Fingerpicked chord tones with a low root and gentle staggered upper notes.
-        root_pitch=next(p for p in range(40,52) if p%12==bass%12)
-        upper=sorted(p for p in range(55,68) if p%12 in pcs)
-        pattern=[root_pitch]+upper[:3]+upper[:2][::-1]
-        for j,pitch in enumerate(pattern):
-            onset=t+.10+j*.55+float(rng.uniform(0,.025))
-            if onset<a.seconds-.1:parts[guitar_name].append(note(pitch,onset,onset+1.7,rng.integers(38,53)))
-    if "harp" in parts and (not parts["harp"] or rng.random()<.70):
-        choices=sorted({next(p for p in range(60,72) if p%12==pc) for pc in pcs})
-        for j,p in enumerate(choices[:3]):
-            parts["harp"].append(note(p,t+.25+j*.45,t+2.5+j*.45,rng.integers(33,43)))
-# Let the upper voice of the composition guide a melodic lead, rather
-# than selecting one arbitrary chord tone every four seconds.
-if os.environ.get("AURALUNA_REGENERATE")!="1":
-    melodic_roles=[k for k in ("flute","oboe","clarinet","cello","bassoon") if k in parts]
-    groups=[]
-    for n in notes:
-        if not groups or n.start-groups[-1][0].start>.055:groups.append([])
-        groups[-1].append(n)
-    melody_notes=[max(g,key=lambda n:n.pitch) for g in groups]
-    if melodic_roles and melody_notes:
-        leader=melodic_roles[0]
-        ranges={"flute":(65,81),"oboe":(60,79),"clarinet":(55,76),"cello":(48,67),"bassoon":(40,64)}
-        lo,hi=ranges[leader];prior=(lo+hi)//2
-        directed=[]
-        piano_present=any(k in parts for k in ("felt_piano","grand_piano","upright_piano"))
-        for j,n in enumerate(melody_notes):
-            if n.start>=a.seconds-.15:continue
-            # With piano, use alternating response phrases; otherwise carry the melody.
-            if piano_present and int(n.start//8)%2==0:continue
-            if directed and n.start-directed[-1].start<.38:continue
-            choices=[p for p in range(lo,hi+1) if p%12==n.pitch%12]
-            if not choices:continue
-            p=min(choices,key=lambda x:abs(x-prior)+.35*abs(x-n.pitch))
-            start=n.start+(.12 if piano_present else .025)
-            end=min(a.seconds,max(start+.20,n.end))
-            if end<=start:continue
-            if directed and directed[-1].end>start-.045:
-                directed[-1].end=max(directed[-1].start+.05,start-.045)
-            directed.append(note(p,start,end,int(np.clip(n.velocity*.75+6,30,55))))
-            prior=p
-        if directed:parts[leader]=directed
-style=os.environ.get("AURALUNA_FLUTE_STYLE")
-if "flute" in parts and style in ("morning_flute","garden_flute","moonlit_flute"):
-    from flute_songs import melody
-    tonic=int(os.environ.get("AURALUNA_TONIC","50"))+12
-    parts["flute"]=[note(*event) for event in melody(style,a.seconds,tonic,rng)]
-
-# Sleep arrangements reserve the bass register for the supporting bowed voice.
-if a.mood=="deep_sleep" and os.environ.get("AURALUNA_REGENERATE")!="1":
-    if "cello" in parts or "bassoon" in parts:
+        if name in parts: parts[name]=[note(n.pitch,n.start,n.end,n.velocity) for n in notes]
+    if os.environ.get("AURALUNA_REGENERATE")=="1":
         for name in ("felt_piano","grand_piano","upright_piano"):
             if name in parts:
-                for n in parts[name]:
-                    while n.pitch<55:n.pitch+=12
-    # Leave genuine spaces between sustained responses; retain the melody.
-    for name in ("cello","bassoon","flute","clarinet","oboe"):
-        if name in parts:
-            for n in parts[name]:
-                n.end=min(n.end,n.start+2.8)
+                parts[name]=[note(n.pitch,max(0,n.start+float(rng.uniform(-.025,.025))),max(n.start+.05,n.end+float(rng.uniform(-.04,.04))),int(np.clip(n.velocity+rng.integers(-4,5),28,68))) for n in notes if n.start<a.seconds-.05]
+    last=69
+    if "handpan" in parts:
+        import fluidsynth
+        synth=fluidsynth.Synth(gain=.8,samplerate=SR)
+        sfid=synth.sfload(str(next((root/"instruments/handpan").rglob("*.sf2"))))
+        synth.program_select(0,sfid,0,0)
+        playable=[]
+        for pitch in range(36,89):
+            synth.all_sounds_off(0); synth.noteon(0,pitch,65)
+            x=np.asarray(synth.get_samples(12000),dtype=np.float32)
+            if np.sqrt(np.mean(x*x))>15:playable.append(pitch)
+        synth.delete()
+        if not playable:raise RuntimeError("No playable handpan keys")
+        for t in np.cumsum(rng.uniform(2.8,4.5,size=int(a.seconds/2)+1)):
+            if t>=a.seconds-1:break
+            active=[n for n in notes if n.start<t+1 and n.end>t]
+            compatible=[p for p in playable if any(p%12==n.pitch%12 for n in active)]
+            if not compatible:continue
+            pitch=int(rng.choice(compatible))
+            parts["handpan"].append(note(pitch,t,t+float(rng.uniform(2.0,3.0)),rng.integers(38,49)))
+    for t in np.arange(0,a.seconds-1,4):
+        active=[n for n in notes if n.start<t+1.2 and n.end>t]
+        if not active: continue
+        bass=min(n.pitch for n in active)
+        pcs=set(n.pitch%12 for n in active)
+        if "cello" in parts:
+            pitch=next(p for p in range(40,52) if p%12==bass%12)
+            parts["cello"].append(note(pitch,t+.15,t+3.5,rng.integers(35,45)))
+        if "flute" in parts and (not parts["flute"] or rng.random()<(.60 if a.mood=="deep_sleep" else .78)):
+            choices=[p for p in range(65,82) if p%12 in pcs]
+            pitch=min(choices,key=lambda p:abs(p-last)+rng.uniform(0,4))
+            parts["flute"].append(note(pitch,t+.6,t+float(rng.uniform(2.5,3.4)),rng.integers(39,49))); last=pitch
+        for wind,lo,hi in (("clarinet",55,77),("oboe",60,80),("bassoon",40,65)):
+            if wind not in parts:continue
+            if parts[wind] and rng.random()<.25:continue
+            candidates=[p for p in range(lo,hi) if p%12 in pcs]
+            if wind=="bassoon":candidates=[p for p in candidates if p%12==bass%12] or candidates
+            if candidates:
+                prior=parts[wind][-1].pitch if parts[wind] else (lo+hi)//2
+                pitch=min(candidates,key=lambda p:abs(p-prior)+rng.uniform(0,3))
+                parts[wind].append(note(pitch,t+.45,t+2.9,rng.integers(32,49)))
+        for guitar_name in ("nylon_guitar","steel_guitar"):
+            if guitar_name not in parts:continue
+            # Fingerpicked chord tones with a low root and gentle staggered upper notes.
+            root_pitch=next(p for p in range(40,52) if p%12==bass%12)
+            upper=sorted(p for p in range(55,68) if p%12 in pcs)
+            pattern=[root_pitch]+upper[:3]+upper[:2][::-1]
+            for j,pitch in enumerate(pattern):
+                onset=t+.10+j*.55+float(rng.uniform(0,.025))
+                if onset<a.seconds-.1:parts[guitar_name].append(note(pitch,onset,onset+1.7,rng.integers(38,53)))
+        if "harp" in parts and (not parts["harp"] or rng.random()<.70):
+            choices=sorted({next(p for p in range(60,72) if p%12==pc) for pc in pcs})
+            for j,p in enumerate(choices[:3]):
+                parts["harp"].append(note(p,t+.25+j*.45,t+2.5+j*.45,rng.integers(33,43)))
+    # Let the upper voice of the composition guide a melodic lead, rather
+    # than selecting one arbitrary chord tone every four seconds.
+    if os.environ.get("AURALUNA_REGENERATE")!="1":
+        melodic_roles=[k for k in ("flute","oboe","clarinet","cello","bassoon") if k in parts]
+        groups=[]
+        for n in notes:
+            if not groups or n.start-groups[-1][0].start>.055:groups.append([])
+            groups[-1].append(n)
+        melody_notes=[max(g,key=lambda n:n.pitch) for g in groups]
+        if melodic_roles and melody_notes:
+            leader=melodic_roles[0]
+            ranges={"flute":(65,81),"oboe":(60,79),"clarinet":(55,76),"cello":(48,67),"bassoon":(40,64)}
+            lo,hi=ranges[leader];prior=(lo+hi)//2
+            directed=[]
+            piano_present=any(k in parts for k in ("felt_piano","grand_piano","upright_piano"))
+            for j,n in enumerate(melody_notes):
+                if n.start>=a.seconds-.15:continue
+                # With piano, use alternating response phrases; otherwise carry the melody.
+                if piano_present and int(n.start//8)%2==0:continue
+                if directed and n.start-directed[-1].start<.38:continue
+                choices=[p for p in range(lo,hi+1) if p%12==n.pitch%12]
+                if not choices:continue
+                p=min(choices,key=lambda x:abs(x-prior)+.35*abs(x-n.pitch))
+                start=n.start+(.12 if piano_present else .025)
+                end=min(a.seconds,max(start+.20,n.end))
+                if end<=start:continue
+                if directed and directed[-1].end>start-.045:
+                    directed[-1].end=max(directed[-1].start+.05,start-.045)
+                directed.append(note(p,start,end,int(np.clip(n.velocity*.75+6,30,55))))
+                prior=p
+            if directed:parts[leader]=directed
+    style=os.environ.get("AURALUNA_FLUTE_STYLE")
+    if "flute" in parts and style in ("morning_flute","garden_flute","moonlit_flute"):
+        from flute_songs import melody
+        tonic=int(os.environ.get("AURALUNA_TONIC","50"))+12
+        parts["flute"]=[note(*event) for event in melody(style,a.seconds,tonic,rng)]
 
-parts={n:[note(v.pitch,v.start,v.end,v.velocity) for v in parts[roles.get(n,n)]] for n in names}
-# Instrument-specific performance direction; retain the trained piano's timing.
-# These are acoustic articulation heuristics, not separately trained models.
-if os.environ.get("AURALUNA_REGENERATE")!="1":
-    wind_names={"flute","orchestral_flute","clarinet","oboe","bassoon"}
-    plucked_names={"harp","concert_harp","nylon_guitar","steel_guitar"}
-    for name,ns in parts.items():
-        if name not in wind_names|plucked_names|{"cello","cello_section","handpan"}:continue
-        ordered=sorted(ns,key=lambda n:(n.start,n.pitch))
-        for j,n in enumerate(ordered):
-            arc=math.sin(2*math.pi*n.start/24)
-            n.velocity=int(np.clip(n.velocity+2*arc,25,65))
-            if name in wind_names:
-                # Give monophonic wind phrases a breath at phrase boundaries.
-                next_start=ordered[j+1].start if j+1<len(ordered) else a.seconds
-                gap=.24 if (j+1)%4==0 else .045
-                if next_start>n.start+.12:n.end=min(n.end,next_start-gap)
-                n.end=max(n.start+.04,min(n.end,a.seconds))
-            elif name in {"cello","cello_section"}:
-                next_start=ordered[j+1].start if j+1<len(ordered) else a.seconds
-                if next_start>n.start+.08:n.end=min(a.seconds,next_start,n.end+.12)
-            elif name in plucked_names:
-                n.velocity=max(25,n.velocity-(2 if j%3 else 0))
-# Shared phrase timing and melody/accompaniment balance, not random per-note jitter.
-if a.mood in ("luxury_spa","deep_sleep","meditation") and "steinway_b" in parts and os.environ.get("AURALUNA_REGENERATE")!="1" and os.environ.get("AURALUNA_TRAINED_PERFORMANCE")!="1":
-    ns=sorted(parts["steinway_b"],key=lambda n:(n.start,n.pitch))
-    groups=[]
-    for n in ns:
-        if not groups or n.start-groups[-1][0].start>.035:groups.append([])
-        groups[-1].append(n)
-    shaped=[]
-    for g in groups:
-        t=g[0].start
-        phrase=math.sin(2*math.pi*t/16)
-        offset=.025*phrase
-        top=max(n.pitch for n in g)
-        for j,n in enumerate(g):
-            start=max(0.,n.start+offset+min(j,4)*.009)
-            end=min(a.seconds,n.end+offset+.075)
-            if end<=start+.025:continue
-            v=int(np.clip(n.velocity+2*phrase+(1 if n.pitch==top else -3),24,42)) if a.mood=="deep_sleep" else int(np.clip(44+(n.velocity-50)*.55+4*phrase+(3 if n.pitch==top else -5),28,65))
-            shaped.append(note(n.pitch,start,end,v))
-    if shaped:parts["steinway_b"]=shaped
+    # Sleep arrangements reserve the bass register for the supporting bowed voice.
+    if a.mood=="deep_sleep" and os.environ.get("AURALUNA_REGENERATE")!="1":
+        if "cello" in parts or "bassoon" in parts:
+            for name in ("felt_piano","grand_piano","upright_piano"):
+                if name in parts:
+                    for n in parts[name]:
+                        while n.pitch<55:n.pitch+=12
+        # Leave genuine spaces between sustained responses; retain the melody.
+        for name in ("cello","bassoon","flute","clarinet","oboe"):
+            if name in parts:
+                for n in parts[name]:
+                    n.end=min(n.end,n.start+2.8)
+
+    parts={n:[note(v.pitch,v.start,v.end,v.velocity) for v in parts[roles.get(n,n)]] for n in names}
+    # Instrument-specific performance direction; retain the trained piano's timing.
+    # These are acoustic articulation heuristics, not separately trained models.
+    if os.environ.get("AURALUNA_REGENERATE")!="1":
+        wind_names={"flute","orchestral_flute","clarinet","oboe","bassoon"}
+        plucked_names={"harp","concert_harp","nylon_guitar","steel_guitar"}
+        for name,ns in parts.items():
+            if name not in wind_names|plucked_names|{"cello","cello_section","handpan"}:continue
+            ordered=sorted(ns,key=lambda n:(n.start,n.pitch))
+            for j,n in enumerate(ordered):
+                arc=math.sin(2*math.pi*n.start/24)
+                n.velocity=int(np.clip(n.velocity+2*arc,25,65))
+                if name in wind_names:
+                    # Give monophonic wind phrases a breath at phrase boundaries.
+                    next_start=ordered[j+1].start if j+1<len(ordered) else a.seconds
+                    gap=.24 if (j+1)%4==0 else .045
+                    if next_start>n.start+.12:n.end=min(n.end,next_start-gap)
+                    n.end=max(n.start+.04,min(n.end,a.seconds))
+                elif name in {"cello","cello_section"}:
+                    next_start=ordered[j+1].start if j+1<len(ordered) else a.seconds
+                    if next_start>n.start+.08:n.end=min(a.seconds,next_start,n.end+.12)
+                elif name in plucked_names:
+                    n.velocity=max(25,n.velocity-(2 if j%3 else 0))
+    # Shared phrase timing and melody/accompaniment balance, not random per-note jitter.
+    if a.mood in ("luxury_spa","deep_sleep","meditation") and "steinway_b" in parts and os.environ.get("AURALUNA_REGENERATE")!="1" and os.environ.get("AURALUNA_TRAINED_PERFORMANCE")!="1":
+        ns=sorted(parts["steinway_b"],key=lambda n:(n.start,n.pitch))
+        groups=[]
+        for n in ns:
+            if not groups or n.start-groups[-1][0].start>.035:groups.append([])
+            groups[-1].append(n)
+        shaped=[]
+        for g in groups:
+            t=g[0].start
+            phrase=math.sin(2*math.pi*t/16)
+            offset=.025*phrase
+            top=max(n.pitch for n in g)
+            for j,n in enumerate(g):
+                start=max(0.,n.start+offset+min(j,4)*.009)
+                end=min(a.seconds,n.end+offset+.075)
+                if end<=start+.025:continue
+                v=int(np.clip(n.velocity+2*phrase+(1 if n.pitch==top else -3),24,42)) if a.mood=="deep_sleep" else int(np.clip(44+(n.velocity-50)*.55+4*phrase+(3 if n.pitch==top else -5),28,65))
+                shaped.append(note(n.pitch,start,end,v))
+        if shaped:parts["steinway_b"]=shaped
 
 # Introduce voices gradually on the opening section only. Do not restart
 # the intro on every section or alter a regenerated individual stem.
-intro_enabled=a.mood in ("deep_sleep","luxury_spa","meditation") and int(os.environ.get("AURALUNA_SECTION","0"))==0 and os.environ.get("AURALUNA_REGENERATE")!="1"
+intro_enabled=not trained_ensemble and a.mood in ("deep_sleep","luxury_spa","meditation") and int(os.environ.get("AURALUNA_SECTION","0"))==0 and os.environ.get("AURALUNA_REGENERATE")!="1"
 lead=next((n for n in ("felt_piano","grand_piano","upright_piano","steinway_b","harp","concert_harp","nylon_guitar","steel_guitar","flute","orchestral_flute","bansuri","clarinet","oboe","cello","cello_section","bassoon","handpan","singing_bowls") if n in names),names[0])
 intro_delays={}
 if intro_enabled:
