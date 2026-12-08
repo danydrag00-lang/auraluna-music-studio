@@ -88,7 +88,9 @@ if a.engine=="studio":
         progression=ai_score["progression"]
         motif=ai_score["motif"]
     revision=min(2,max(0,int(os.environ.get("AURALUNA_QUALITY_REVISION","0"))))
-    sleep=a.mood=="deep_sleep"
+    style=os.environ.get("AURALUNA_FLUTE_STYLE",a.mood)
+    # Peaceful piano is lyrical rather than the ultra-sparse sleep score.
+    sleep=a.mood=="deep_sleep" and style!="peaceful_piano"
     phrase_style=int(theme.integers(0,4))
     melody_center=int(theme.choice([65,69,72,76]))
     beat=float(theme.uniform(.83,.94) if a.mood=="study_focus" else theme.uniform(1.55,1.95) if minor else theme.uniform(1.13,1.55))
@@ -131,7 +133,7 @@ if a.engine=="studio":
         midi.write(str(out/"arrangement.mid"))
         print("DEEP SLEEP SPARSE MIDI READY:",out/"arrangement.mid",flush=True)
         raise SystemExit(0)
-    if a.mood=="luxury_spa":
+    if a.mood=="luxury_spa" or style=="peaceful_piano":
         # Signature spa score: a lyrical foreground, broken-chord support,
         # four-bar question/answer phrasing and deliberate breathing space.
         # Honour AI harmony, motif, mode and explicit tempo.
@@ -158,6 +160,10 @@ if a.engine=="studio":
             # Begin with the melody; support arrives after it has spoken.
             first_bar=i==0 and section==0
             slots=(.04,.37,.65) if phase in (0,1) else (.08,.46) if phase==2 else (.10,)
+            if style=="peaceful_piano":slots=(.10,.55) if phase!=3 else (.12,)
+            elif style=="moonlit_flute":slots=(.12,) if phase==3 else (.12,.57)
+            elif style in ("happy_bansuri","morning_flute"):slots=(.05,.30,.55,.77) if phase!=3 else (.10,.58)
+            elif style=="garden_flute":slots=(.10,.48) if phase!=3 else (.12,)
             if ai_score:slots=slots[:max(1,min(3,ai_score["density"]))]
             if revision:slots=slots[:2]
             for j,slot in enumerate(slots):
@@ -170,7 +176,8 @@ if a.engine=="studio":
                 next_slot=slots[j+1] if j+1<len(slots) else .91
                 duration=length*max(.09,min(.62,next_slot-slot-.055))
                 if i==bars-1 and j==len(slots)-1:duration=length*(1-slot)
-                note(pitch,t+length*slot,duration,43+soft+rng.uniform(-1.5,1.5))
+                lead_velocity={"peaceful_piano":37,"moonlit_flute":36,"happy_bansuri":47,"morning_flute":44,"garden_flute":40}.get(style,43)
+                note(pitch,t+length*slot,duration,lead_velocity+soft+rng.uniform(-1.5,1.5))
             note(bass,t+length*(.48 if first_bar else .12),length*(.38 if first_bar else .70),30+soft)
             for j,pitch in enumerate(voices[:2] if phase==3 or revision else voices):
                 offset=(.56 if first_bar else .23)+j*.13
