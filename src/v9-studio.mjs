@@ -1,6 +1,6 @@
 import {supportsRecording, generationPayload} from './ensemble-recordings.mjs';
 const $=id=>document.getElementById(id);
-const instruments={felt_piano:"Felt piano",grand_piano:"Grand piano",flute:"Flute",cello:"Cello",harp:"Harp",handpan:"Handpan",bansuri:"Bansuri",singing_bowls:"Singing bowls",clarinet:"Clarinet (beta)",oboe:"Oboe (beta)",bassoon:"Bassoon (beta)",nylon_guitar:"Nylon-string guitar (beta)"};
+const instruments={felt_piano:"Felt piano",grand_piano:"Grand piano",flute:"Flute",cello:"Cello",harp:"Harp",handpan:"Handpan",bansuri:"Bansuri",singing_bowls:"Singing bowls",clarinet:"Clarinet (beta)",oboe:"Oboe (beta)",bassoon:"Bassoon (beta)",nylon_guitar:"Premium nylon guitar",upright_piano:"Meta upright piano (beta)",steel_guitar:"Meta steel guitar (beta)"};
 const presets={
 luxury_spa:["Luxury spa",["felt_piano","flute","cello","harp"],"river"],
 deep_sleep:["Deep sleep",["felt_piano","cello"],"rain"],
@@ -101,7 +101,7 @@ function buildRequest(preview=false){
    menu.value && (data.instruments.includes(name) || Object.hasOwn(data.nature_layers,name)));
   if (selected.length) data.recordings = Object.fromEntries(selected.map(([name,menu]) => [name,menu.value]));
  }
- const guitar=(!infer&&data.instruments.includes("nylon_guitar"))||(infer&&/\bguitar\b/i.test(prompt));if(guitar&&(!nylonGuitarSupported||!["fast","studio"].includes(data.engine)||data.seconds*data.variations>180||regenerationSelection||extensionSelection))throw Error("Nylon guitar beta requires updated Worker, Fast/Studio, max 3 total minutes, no extension/regeneration.");
+ const guitar=(!infer&&data.instruments.some(k=>["nylon_guitar","upright_piano","steel_guitar"].includes(k)))||(infer&&/\bguitar\b/i.test(prompt));if(guitar&&(!nylonGuitarSupported||!["fast","studio"].includes(data.engine)||data.seconds*data.variations>180||regenerationSelection||extensionSelection))throw Error("Nylon guitar beta requires updated Worker, Fast/Studio, max 3 total minutes, no extension/regeneration.");
  const woodwind=(!infer&&data.instruments.some(x=>["clarinet","oboe","bassoon"].includes(x)))||(infer&&/\b(clarinet|oboe|bassoon)\b/i.test(prompt));
  if(woodwind&&(deployedVersion!=="V33-woodwind-beta"||!["fast","studio"].includes(data.engine)||data.seconds*data.variations>180||regenerationSelection||extensionSelection))throw Error("Experimental woodwinds require V33, Fast/Studio, max 3 total minutes, no extension/regeneration.");
  const natureOnly=!infer&&data.instruments.length===0&&data.nature!=='none';
@@ -347,7 +347,7 @@ async function connect(value,remember){
   if(remember){try{localStorage.setItem(keyStorage,value)}catch{status("Connected for this visit only: browser storage unavailable.");}}
   else forgetKey();
   $("access-key").value="";$("credentials").hidden=true;
-  let backendVersion="";customBpmSupported=false;tempoExportSupported=false;nylonGuitarSupported=false;aiComposerSupported=false;composerPolicyRevision=0;try{const health=await fetch(API+"/health",{cache:"no-store"});if(health.ok){const capabilities=await health.json();backendVersion=capabilities.version||"";customBpmSupported=capabilities.customBpm===true;tempoExportSupported=capabilities.tempoExport===true;nylonGuitarSupported=capabilities.nylonGuitar===true;composerPolicyRevision=Number(capabilities.composerPolicyRevision)||0;aiComposerSupported=capabilities.aiComposer===true&&composerPolicyRevision>=3;}}catch{}
+  let backendVersion="";customBpmSupported=false;tempoExportSupported=false;nylonGuitarSupported=false;aiComposerSupported=false;composerPolicyRevision=0;try{const health=await fetch(API+"/health",{cache:"no-store"});if(health.ok){const capabilities=await health.json();backendVersion=capabilities.version||"";customBpmSupported=capabilities.customBpm===true;tempoExportSupported=capabilities.tempoExport===true;nylonGuitarSupported=capabilities.acousticV2===true;composerPolicyRevision=Number(capabilities.composerPolicyRevision)||0;aiComposerSupported=capabilities.aiComposer===true&&composerPolicyRevision>=3;}}catch{}
   if(version!==connectionVersion)return;
   deployedVersion=backendVersion;refresh();
   status(backendVersion==="V21-aac-balanced"?"Connected · V21 AAC balanced":backendVersion==="V20-aac-vbr"?"Connected · V20 AAC VBR":backendVersion==="V19-youtube-ready"?"Connected · V19 YouTube Ready":backendVersion==="V18-long-nature"?"Connected · V18 extended nature":backendVersion==="V17-tuning"?"Connected · V17 custom tuning":backendVersion==="V16-nature-mixer"?"Connected · V16 nature mixer":backendVersion==="V15-composition-styles"?"Connected · V15 composition styles":backendVersion==="V14-cpu-routing"?"Connected · V14 · update Worker for composition styles":backendVersion?"Connected · "+backendVersion+" · CPU routing not confirmed; update Worker if needed.":"Connected · Backend version unavailable");unlock();
