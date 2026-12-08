@@ -88,6 +88,7 @@ if a.engine=="studio":
         progression=ai_score["progression"]
         motif=ai_score["motif"]
     revision=min(2,max(0,int(os.environ.get("AURALUNA_QUALITY_REVISION","0"))))
+    feedback=set(json.loads(os.environ.get("AURALUNA_PRODUCER_CONCERNS","[]")))
     style=os.environ.get("AURALUNA_FLUTE_STYLE",a.mood)
     # Peaceful piano is lyrical rather than the ultra-sparse sleep score.
     sleep=a.mood=="deep_sleep" and style!="peaceful_piano"
@@ -128,7 +129,7 @@ if a.engine=="studio":
                 inner=min((p for p in range(53,65) if p%12==pc(d)),key=lambda p:abs(p-inner_last)+.3*abs(p-59))
                 inner_last=inner
                 slot=(.26,.62)[j]
-                note(inner,t+length*slot,length*(.69 if j==0 else .45),28+1.5*arc)
+                note(inner,t+length*slot,length*((.85 if j==0 else .60) if "insufficient overlapping voices" in feedback else (.69 if j==0 else .45)),28+1.5*arc)
             # Four-bar question and answer: melody overlaps soft accompaniment.
             slots=(.12,.50,.78) if phase==1 and not revision else (.12,.58) if phase!=3 else (.14,)
             for j,slot in enumerate(slots):
@@ -138,7 +139,7 @@ if a.engine=="studio":
                 pitch=min(candidates,key=lambda p:abs(p-last)+.25*abs(p-67)+(1.5 if p==last and j else 0))
                 last=pitch
                 following=slots[j+1] if j+1<len(slots) else 1.04
-                duration=length*max(.12,following-slot+.025)
+                duration=length*max(.12,following-slot+(.12 if "insufficient musical continuity" in feedback else .025))
                 note(pitch,t+length*slot,duration,35+3*arc+rng.uniform(-1,1))
         midi.instruments.append(track)
         midi.write(str(out/"arrangement.mid"))
