@@ -323,11 +323,13 @@ for v in range(1,a.variations+1):
                         review["plan_alignment"]={"tonic_midi":ai_score["tonic"],"mode":ai_score["mode"],"out_of_scale_duration_fraction":outside/max(duration,1e-9) if events else None,"requested_instruments":sorted(expected),"rendered_instruments":sorted(rendered),"tempo_bpm":a.bpm,"scope":"MIDI pitch classes and renderer manifest; not acoustic pitch or natural-language interpretation"}
                         if mood=="deep_sleep" and events and outside/max(duration,1e-9)>.15:concerns.append("excessive off-scale note duration")
                     review["concerns"]=concerns
-                    if concerns and ai_score is not None and attempt<2:
+                    review["producer_revision"]={"attempt":attempt+1,"maximum_attempts":3,"previous_feedback":json.loads(env.get("AURALUNA_PRODUCER_CONCERNS","[]")),"subjective_listening_verified":False}
+                    if concerns and attempt<2:
                         # Preserve the user-selected sources and harmonic plan;
                         # revise arrangement dynamics and spacing for next render.
                         env["AURALUNA_QUALITY_REVISION"]=str(attempt+1)
                         env["AURALUNA_MOTIF_SEED"]=str(seed_for(musical_v,i,attempt+1,"quality"))
+                        env["AURALUNA_PRODUCER_CONCERNS"]=json.dumps(concerns)
                         print("Audio review retry:",", ".join(concerns),flush=True)
                         continue
                     review["status"]="review_required" if concerns else "heuristic_checks_passed"
