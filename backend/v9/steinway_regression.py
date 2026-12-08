@@ -1,0 +1,44 @@
+"""Run with python backend/v9/steinway_regression.py; synthetic fixtures only."""
+import hashlib,json,tempfile
+from pathlib import Path
+from types import SimpleNamespace
+import numpy as np
+import soundfile as sf
+import expansion_render as e
+
+def note(p,s,t,v=48):
+    return SimpleNamespace(pitch=p,start=s,end=t,velocity=v)
+
+def main():
+    notes=[note(48,0,.5),note(60,.1,.5),note(50,.8,1.3),note(60,1.,1.5)]
+    ends=e.piano_pedal_releases(notes)
+    assert abs(ends[0]-.9)<1e-8 and abs(ends[1]-.9)<1e-8
+    assert ends[2]>1.3 and ends[3]<=2.65+1e-8
+    with tempfile.TemporaryDirectory() as tmp:
+        root=Path(tmp);bank=root/"steinway_b"/"steinway_b";bank.mkdir(parents=True)
+        rows=[]
+        for pitch in (48,50,60):
+            t=np.arange(e.SR*3)/e.SR
+            rng=np.random.default_rng(pitch)
+            mono=.2*np.sin(2*np.pi*440*2**((pitch-69)/12)*t)*np.exp(-4*t)
+            mono[t>2.5]=0
+            x=np.column_stack((mono,mono*.9))+rng.normal(0,1e-5,(len(t),2))
+            f=bank/"fixture.wav";sf.write(f,x,e.SR,subtype="PCM_24")
+            digest=hashlib.sha256(f.read_bytes()).hexdigest();f.rename(bank/(digest+".wav"))
+            rows.append(dict(path=digest+".wav",id=digest,instrument="steinway_b",license="CC0-1.0",pitch_verified=True,technical_verified=True,articulation="NoSus",midi=pitch,measured_midi=float(pitch),dynamic_label="p1"))
+        (bank/"manifest.json").write_text(json.dumps(dict(bank="steinway_b",license="CC0-1.0",samples=rows)))
+        assert e.bank_directory(root,"steinway_b")==bank
+        y=e.render(root,"steinway_b",notes,4*e.SR,np.random.default_rng(1))
+        assert y.shape==(4*e.SR,2) and np.isfinite(y).all()
+        assert np.max(np.abs(y))>0.001 and np.max(np.abs(y))<1
+        assert np.max(np.abs(y[-1000:]))==0
+        f=bank/rows[0]["path"]
+        assert hashlib.sha256(f.read_bytes()).hexdigest()==rows[0]["id"]
+        # Explicit rejection of ambiguous nesting.
+        (bank.parent/"manifest.json").write_text("{}")
+        try:e.bank_directory(root,"steinway_b")
+        except RuntimeError:pass
+        else:raise AssertionError("Ambiguous bank accepted")
+    print("PASS: nested layout, pedal boundaries, finite stereo, source integrity, ambiguity rejection")
+
+if __name__=="__main__":main()
