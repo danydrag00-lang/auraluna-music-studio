@@ -67,7 +67,7 @@ def normalize(r):
     if not isinstance(gains,dict) or any(k not in instruments or type(v) not in (int,float) or not math.isfinite(v) or not -60<=v<=12 for k,v in gains.items()):raise ValueError("Invalid gain offsets")
     engine=r.get("engine","aria")
     if engine not in ("aria","fast","studio"):raise ValueError("Invalid composition engine")
-    if set(instruments)&{"clarinet","oboe","bassoon","nylon_guitar","upright_piano","steel_guitar","steinway_b","concert_harp","orchestral_flute","cello_section"} and (engine not in ("fast","studio") or seconds*variations>180 or r.get("extension") or r.get("regenerate")):raise ValueError("Experimental woodwinds: Fast/Studio, 3 total minutes maximum, no extension or regeneration")
+    if set(instruments)&{"clarinet","oboe","bassoon","nylon_guitar","upright_piano","steel_guitar","steinway_b","concert_harp","orchestral_flute","cello_section"} and ((engine not in ("fast","studio") and set(instruments)!={"steinway_b"}) or seconds*variations>180 or r.get("extension") or r.get("regenerate")):raise ValueError("Experimental woodwinds: Fast/Studio, 3 total minutes maximum, no extension or regeneration")
     composition=r.get("composition","independent")
     if composition not in ("independent","thematic"):raise ValueError("Invalid composition style")
     tuning=r.get("tuning","standard")
