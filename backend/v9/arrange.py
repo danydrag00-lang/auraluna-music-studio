@@ -117,6 +117,28 @@ if a.mood=="deep_sleep" and os.environ.get("AURALUNA_REGENERATE")!="1":
                 n.end=min(n.end,n.start+2.8)
 
 parts={n:[note(v.pitch,v.start,v.end,v.velocity) for v in parts[roles.get(n,n)]] for n in names}
+# Instrument-specific performance direction; retain the trained piano's timing.
+# These are acoustic articulation heuristics, not separately trained models.
+if os.environ.get("AURALUNA_REGENERATE")!="1":
+    wind_names={"flute","orchestral_flute","clarinet","oboe","bassoon"}
+    plucked_names={"harp","concert_harp","nylon_guitar","steel_guitar"}
+    for name,ns in parts.items():
+        if name not in wind_names|plucked_names|{"cello","cello_section","handpan"}:continue
+        ordered=sorted(ns,key=lambda n:(n.start,n.pitch))
+        for j,n in enumerate(ordered):
+            arc=math.sin(2*math.pi*n.start/24)
+            n.velocity=int(np.clip(n.velocity+2*arc,25,65))
+            if name in wind_names:
+                # Give monophonic wind phrases a breath at phrase boundaries.
+                next_start=ordered[j+1].start if j+1<len(ordered) else a.seconds
+                gap=.24 if (j+1)%4==0 else .045
+                if next_start>n.start+.12:n.end=min(n.end,next_start-gap)
+                n.end=max(n.start+.04,min(n.end,a.seconds))
+            elif name in {"cello","cello_section"}:
+                next_start=ordered[j+1].start if j+1<len(ordered) else a.seconds
+                if next_start>n.start+.08:n.end=min(a.seconds,next_start,n.end+.12)
+            elif name in plucked_names:
+                n.velocity=max(25,n.velocity-(2 if j%3 else 0))
 # Shared phrase timing and melody/accompaniment balance, not random per-note jitter.
 if a.mood in ("luxury_spa","deep_sleep","meditation") and "steinway_b" in parts and os.environ.get("AURALUNA_REGENERATE")!="1" and os.environ.get("AURALUNA_TRAINED_PERFORMANCE")!="1":
     ns=sorted(parts["steinway_b"],key=lambda n:(n.start,n.pitch))
@@ -152,6 +174,7 @@ if intro_enabled:
         ns=parts[name]
         if not ns:continue
         if name==lead:
+            if os.environ.get("AURALUNA_TRAINED_PERFORMANCE")=="1":continue
             # Single, gentle mid-register note rather than a bass chord attack.
             opening=[n for n in ns if n.start<min(4.,span*.45)]
             if opening:
