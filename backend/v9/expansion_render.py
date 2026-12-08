@@ -113,12 +113,27 @@ def piano_pedal_releases(notes):
         ends.append(min(cap,resets[i]+.10) if i<len(resets) else cap)
     return ends
 
-def render(root,bank,notes,frames,rng):
+def recorded_pedal_ends(notes,controls,frames):
+    """Interpret MIDI CC64 as damper release timing, using recorded decay only."""
+    from bisect import bisect_right
+    changes=sorted((float(c.time),int(c.value)) for c in controls if c.number==64)
+    times=[t for t,v in changes]
+    ends=[]
+    for n in notes:
+        i=bisect_right(times,n.end)-1
+        tail=.35
+        if i>=0 and changes[i][1]>=64:
+            off=next((t for t,v in changes[i+1:] if v<64),frames/SR)
+            tail=min(4.,max(.35,off-n.end+.35))
+        ends.append(min(frames/SR,n.end+tail))
+    return ends
+
+def render(root,bank,notes,frames,rng,pedal_controls=None):
     root=Path(root);rows=index(str(root),bank)
     out=np.zeros((frames,2),np.float32)
     last=None
     ordered=sorted(notes,key=lambda n:n.start)
-    pedal_ends=piano_pedal_releases(ordered) if bank=="steinway_b" else []
+    pedal_ends=(recorded_pedal_ends(ordered,pedal_controls,frames) if pedal_controls else piano_pedal_releases(ordered)) if bank=="steinway_b" else []
     next_same={};reattacks={}
     if bank=="steinway_b":
         for i in range(len(ordered)-1,-1,-1):
@@ -140,7 +155,7 @@ def render(root,bank,notes,frames,rng):
             x=piano_pitch(path,r["id"],n.pitch,r["measured_midi"])
             # Preserve the recorded decay, with a register-dependent release.
             # Shorten same-key tails at a reattack rather than stacking voices.
-            release=1.45 if n.pitch<60 else 1.15
+            release=.35 if pedal_controls else (1.45 if n.pitch<60 else 1.15)
             end=min(frames,start+len(x),round(pedal_ends[i]*SR))
             if i in reattacks:end=min(end,round((reattacks[i]+.06)*SR))
             length=end-start
