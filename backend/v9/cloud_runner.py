@@ -18,7 +18,7 @@ r=normalize(raw)
 score=raw.get("score")
 if score is not None:
     def ints(a,n,m,lo,hi):return isinstance(a,list) and n<=len(a)<=m and all(type(v) is int and lo<=v<=hi for v in a)
-    if not isinstance(score,dict) or r["engine"]!="studio" or type(score.get("tonic")) is not int or not 48<=score["tonic"]<=59 or score.get("mode") not in ("major","minor") or not ints(score.get("progression"),8,8,0,6) or not ints(score.get("motif"),5,10,0,6) or type(score.get("density")) is not int or not 1<=score["density"]<=4:raise ValueError("Invalid AI score")
+    if not isinstance(score,dict) or r["engine"] not in ("studio","aria") or type(score.get("tonic")) is not int or not 48<=score["tonic"]<=59 or score.get("mode") not in ("major","minor") or not ints(score.get("progression"),8,8,0,6) or not ints(score.get("motif"),5,10,0,6) or type(score.get("density")) is not int or not 1<=score["density"]<=4:raise ValueError("Invalid AI score")
     os.environ["AURALUNA_AI_SCORE"]=json.dumps(score)
 regen=raw.get("regenerate")
 regen_score=None
