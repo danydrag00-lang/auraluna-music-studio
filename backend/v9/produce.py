@@ -334,8 +334,8 @@ for v in range(1,a.variations+1):
     pos=0
     intermediate=folder/"master.part.flac"
     normalize_master=a.mastering in ("sleep","spa","youtube") or mood in ("deep_sleep","luxury_spa","meditation") or ai_score is not None
-    target_lufs={"sleep":-23.0,"spa":-18.0,"original":-18.0,"youtube":-16.0}[a.mastering]
-    true_peak_limit=-5.0 if a.mastering=="sleep" else (-2.0 if ai_score is not None else -1.0)
+    target_lufs={"sleep":-26.0,"spa":-18.0,"original":-18.0,"youtube":-16.0}[a.mastering]
+    true_peak_limit=-8.0 if a.mastering=="sleep" else (-2.0 if ai_score is not None else -1.0)
     pre_peak=true_peak_limit-1.0
     temp=folder/("music.part."+a.format)
     # Stream straight to final encoder instead of retaining a full extra master.
