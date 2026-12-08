@@ -2,7 +2,7 @@ const ORIGIN="https://danydrag00-lang.github.io";
 const API="https://api.kaggle.com/v1/kernels.KernelsApiService/";
 const BASE="https://raw.githubusercontent.com/danydrag00-lang/auraluna-music-studio/main/backend/v9/";
 const presets=["luxury_spa","deep_sleep","meditation","study_focus","emotional_relaxation","peaceful_piano","yoga_zen","happy_bansuri","morning_flute","garden_flute","moonlit_flute","indian_meditation","rain_sleep","ocean_sleep","forest_relaxation","river_relaxation"];
-const instruments=["felt_piano","grand_piano","flute","cello","harp","handpan","bansuri","singing_bowls","clarinet","oboe","bassoon","nylon_guitar"];
+const instruments=["felt_piano","grand_piano","flute","cello","harp","handpan","bansuri","singing_bowls","clarinet","oboe","bassoon","nylon_guitar","upright_piano","steel_guitar"];
 const nature=["none","rain","river","ocean","forest"];
 const stemNames=[...instruments,...nature.slice(1).map(name=>"nature_"+name)].map(name=>"stem_"+name+".flac");
 function validate(r){
@@ -32,7 +32,7 @@ function validate(r){
  if(natureOnly&&out.variations!==1)throw Error("Nature-only mode supports one variation.");
  if(out.seconds*out.variations>(natureOnly?43200:out.engine==="aria"?900:3600))throw Error("Combined duration exceeds the per-job limit.");
  if(out.seconds>900&&!["mp3","m4a"].includes(out.format))throw Error("For tracks longer than 15 minutes, choose MP3 or YouTube Ready AAC.");
- if(out.instruments?.some(x=>['clarinet','oboe','bassoon','nylon_guitar'].includes(x))&&(!['fast','studio'].includes(out.engine)||out.seconds*out.variations>180||r.extension||r.regenerate))throw Error('Experimental woodwinds require Fast or Studio, up to 3 total minutes, no extension or regeneration.');
+ if(out.instruments?.some(x=>['clarinet','oboe','bassoon','nylon_guitar','upright_piano','steel_guitar'].includes(x))&&(!['fast','studio'].includes(out.engine)||out.seconds*out.variations>180||r.extension||r.regenerate))throw Error('Experimental woodwinds require Fast or Studio, up to 3 total minutes, no extension or regeneration.');
  if(r.extension!==undefined){
   const e=r.extension;
   if(!e||typeof e!=="object"||!/^auraluna-[a-f0-9]{32}$/.test(e.slug)||![1,2,3].includes(e.variation)||!["wav","flac"].includes(e.format)||out.format!=="flac"||out.variations!==1||out.seconds<75||out.seconds>900)throw Error("Extension requires a 60-second lossless preview, one FLAC output and total duration 75–900 seconds.");
@@ -48,11 +48,11 @@ function validate(r){
 // AI-generated musical parameters are strictly data, never executable code.
 async function composePlan(env, request){
  if(!env.AI)throw Error("Workers AI binding AI is missing");
- const allowed=instruments.filter(x=>x!=="grand_piano"&&(!["clarinet","oboe","bassoon","nylon_guitar"].includes(x)||request.seconds*request.variations<=180));
+ const allowed=instruments.filter(x=>x!=="grand_piano"&&(!["clarinet","oboe","bassoon","nylon_guitar","upright_piano","steel_guitar"].includes(x)||request.seconds*request.variations<=180));
  const sleep=/\b(?:deep sleep|sleep|insomnia|bedtime)\b/i.test(request.prompt);
  // Conservative literal constraints: only unambiguous exclusion clauses.
  // Do not treat all mentions of an instrument as positive requests.
- const lexicon={felt_piano:"felt piano",grand_piano:"grand piano",singing_bowls:"singing bowls?",bansuri:"bansuri",harp:"harp",flute:"flute",cello:"cello",handpan:"handpan",clarinet:"clarinet",oboe:"oboe",bassoon:"bassoon",nylon_guitar:"nylon(?: string)? guitar",rain:"rain",river:"river",ocean:"ocean",forest:"forest"};
+ const lexicon={felt_piano:"felt piano",grand_piano:"grand piano",singing_bowls:"singing bowls?",bansuri:"bansuri",harp:"harp",flute:"flute",cello:"cello",handpan:"handpan",clarinet:"clarinet",oboe:"oboe",bassoon:"bassoon",nylon_guitar:"nylon(?: string)? guitar",upright_piano:"(?:meta|upright) piano",steel_guitar:"steel(?: string)? guitar",rain:"rain",river:"river",ocean:"ocean",forest:"forest"};
  const promptText=request.prompt.toLowerCase();
  const excluded=new Set(),required=new Set();
  const clauses=promptText.split(/[.!?;\n]/);
@@ -202,7 +202,7 @@ export default {async fetch(req,env){
  if(req.method==="OPTIONS")return new Response(null,{status:204,headers});
  const url=new URL(req.url);
  const configured=Boolean(env.KAGGLE_USERNAME&&env.KAGGLE_API_TOKEN&&env.AURALUNA_ACCESS_KEY);
- if(url.pathname==="/"||url.pathname==="/health")return reply({service:"Auraluna",version:"V33-woodwind-beta",customBpm:true,tempoExport:true,nylonGuitar:true,aiComposer:Boolean(env.AI),composerModel:"@cf/meta/llama-3.3-70b-instruct-fp8-fast",composerPolicyRevision:3,liveResearch:true,generalWebSearch:false,freeResearchProviders:["Europe PMC","Crossref","Wikipedia"],archiveConfigured:Boolean(env.AURALUNA_ARCHIVE),configured,datasetConfigured:Boolean(env.KAGGLE_DATASET),cpuRouting:true});
+ if(url.pathname==="/"||url.pathname==="/health")return reply({service:"Auraluna",version:"V34-acoustic-v2",acousticV2:true,acousticV2Dataset:"dhanushdrag/auraluna-premium-acoustic-assets-v2",customBpm:true,tempoExport:true,nylonGuitar:true,aiComposer:Boolean(env.AI),composerModel:"@cf/meta/llama-3.3-70b-instruct-fp8-fast",composerPolicyRevision:3,liveResearch:true,generalWebSearch:false,freeResearchProviders:["Europe PMC","Crossref","Wikipedia"],archiveConfigured:Boolean(env.AURALUNA_ARCHIVE),configured,datasetConfigured:Boolean(env.KAGGLE_DATASET),cpuRouting:true});
  if(!configured)return reply({error:"Credentials missing"},503);
  const bucket=env.AURALUNA_ARCHIVE;
  const slug=url.searchParams.get("slug")||"";
