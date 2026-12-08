@@ -50,6 +50,7 @@ def render(root,bank,notes,frames,rng,soft=True):
     output=np.zeros((frames,2),np.float32)
     events=[];last_string=None;last_pitch=None;last_file=None
     occupied={}
+    audited=set()
     for n in sorted(notes,key=lambda n:n.start):
         options=mapping.get(n.pitch)
         if not options:raise RuntimeError("No exact acoustic pitch: "+str(n.pitch))
@@ -75,7 +76,12 @@ def render(root,bank,notes,frames,rng,soft=True):
     for i,(n,r) in enumerate(events):
         start=round(n.start*SR)
         if start>=frames:continue
-        x=read(str(bank_directory(root,bank)/r["file"]),r["sha256"])
+        path=str(bank_directory(root,bank)/r["file"])
+        x=read(path,r["sha256"])
+        if r["sha256"] not in audited:
+            from expansion_render import sample_diagnostics
+            audited.add(r["sha256"])
+            print("ACOUSTIC_SAMPLE_DIAGNOSTIC "+json.dumps({"sample":r["sha256"],"bank":bank,**sample_diagnostics(path,r["sha256"])}),flush=True)
         release=.8
         end=min(frames,start+len(x),round((n.end+release)*SR)) if bank=="meta_piano" else min(frames,start+len(x))
         if i in cutoffs:end=min(end,round((cutoffs[i]+.045)*SR))
