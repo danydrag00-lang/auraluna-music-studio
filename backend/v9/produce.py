@@ -34,7 +34,7 @@ p=argparse.ArgumentParser()
 p.add_argument("--preset",choices=PRESETS,default="luxury_spa")
 p.add_argument("--tuning",choices=["standard","a432","c528"],default="standard")
 p.add_argument("--composition",choices=["independent","thematic"],default="independent")
-p.add_argument("--engine",choices=["aria","fast","studio"],default="aria")
+p.add_argument("--engine",choices=["aria","fast","studio","trained"],default="aria")
 p.add_argument("--seconds",type=int,default=120)
 p.add_argument("--job",default=None)
 p.add_argument("--seed",default="")
@@ -50,7 +50,7 @@ p.add_argument("--nature-layers",default=None)
 p.add_argument("--nature",choices=["none","rain","river","ocean","forest"],default=None)
 p.add_argument("--bpm",type=int,default=None)
 a=p.parse_args()
-if a.bpm is not None and (not 30<=a.bpm<=140 or a.engine not in ("fast","studio")):p.error("Custom BPM requires Fast or Studio and 30–140 BPM")
+if a.bpm is not None and (not 30<=a.bpm<=140 or a.engine not in ("fast","studio","trained")):p.error("Custom BPM requires Fast or Studio and 30–140 BPM")
 gains=json.loads(a.gains)
 allowed={"felt_piano","grand_piano","flute","cello","harp","handpan","bansuri","singing_bowls","clarinet","oboe","bassoon","nylon_guitar","upright_piano","steel_guitar","steinway_b","concert_harp","orchestral_flute","cello_section"}
 if not isinstance(gains,dict) or any(k not in allowed or not isinstance(v,(int,float)) or not math.isfinite(v) or not -60<=v<=12 for k,v in gains.items()):p.error("Invalid instrument gains")
@@ -82,6 +82,11 @@ if a.instruments is not None:
     instruments=a.instruments or None
     mood=(mood or "meditation") if instruments else None
 if a.nature is not None:nature=a.nature
+if a.engine=="trained":
+    from trained_instruments import PROGRAMS
+    chosen=(instruments or "").split(",")
+    if not instruments or any(n not in PROGRAMS for n in chosen) or len({PROGRAMS[n] for n in chosen})!=len(chosen) or a.seconds>120 or a.variations!=1:
+        p.error("Trained beta requires distinct pitched instruments, one variation, maximum 120 seconds")
 layers=json.loads(a.nature_layers) if a.nature_layers is not None else ({nature:0} if nature!="none" else {})
 if not isinstance(layers,dict) or any(k not in {"rain","river","ocean","forest"} or type(v) not in (int,float) or not math.isfinite(v) or not -30<=v<=6 for k,v in layers.items()):p.error("Invalid nature mixer")
 if not mood and not layers:p.error("Select at least one sound source")
@@ -142,14 +147,14 @@ bytes_per_second={"mp3":40000,"m4a":50000 if a.aac_mode=="vbr" else 25000 if a.a
 if a.format=="wav" and a.seconds*288000>=2**32-65536:p.error("WAV exceeds RIFF size limit; choose FLAC or MP3")
 existing=sum(x.stat().st_size for x in job.rglob("*") if x.is_file())
 required=max(0,a.variations*a.seconds*(bytes_per_second+(310000 if mood else 0))-existing)+512*1024**2
-editable=a.tuning=="standard" and a.seconds<=(120 if not mood or a.engine in ("fast","studio") else 60)
+editable=a.tuning=="standard" and a.seconds<=(120 if not mood or a.engine in ("fast","studio","trained") else 60)
 if editable:
     tracks=len(instruments.split(",")) if instruments else 0
     required+=a.variations*a.seconds*SR*6*(tracks+len(layers))
 if shutil.disk_usage(job).free<required:raise RuntimeError("Insufficient estimated free disk; choose shorter duration, fewer variations or MP3")
 overlap=4*SR
 # Equal-size 15–60 second source sections; no final tiny section.
-section_limit=120 if a.engine in ("fast","studio") else 60
+section_limit=120 if a.engine in ("fast","studio","trained") else 60
 count=max(1,math.ceil((a.seconds-4)/(section_limit-4))) if mood else 0
 section_seconds=max(15,math.ceil((a.seconds+4*max(0,count-1))/max(1,count)))
 def run(cmd,log,env=None):
@@ -219,19 +224,28 @@ for v in range(1,a.variations+1):
             for d in ("models","instruments","nature","licenses"):
                 (isolated/d).symlink_to(ROOT/d,target_is_directory=True)
             env=dict(os.environ,AURALUNA_ROOT=str(isolated),AURALUNA_TONIC=str([48,50,53,55,57][int(hashlib.sha256((creative_seed+str(musical_v)).encode()).hexdigest(),16)%5]))
-            if a.engine in ("fast","studio"):env["AURALUNA_PERFORMANCE_SEED"]=str(seed_for(musical_v,i,"performance"))
+            if a.engine in ("fast","studio","trained"):env["AURALUNA_PERFORMANCE_SEED"]=str(seed_for(musical_v,i,"performance"))
             env.update(AURALUNA_TRAINED_PERFORMANCE="1" if a.engine=="aria" else "0",AURALUNA_FLUTE_STYLE=a.preset,AURALUNA_SECTION=str(i),AURALUNA_SECTIONS=str(count),AURALUNA_MOTIF_SEED=str(int(hashlib.sha256((creative_seed+":"+str(musical_v)+(":"+str(i) if a.composition=="independent" else "")).encode()).hexdigest()[:16],16)),AURALUNA_COMPOSITION=a.composition)
             if ai_score is not None:env["AURALUNA_TONIC"]=str(ai_score["tonic"])
             env.pop("AURALUNA_BPM",None)
             if a.bpm is not None:env["AURALUNA_BPM"]=str(a.bpm)
-            elif a.engine in ("fast","studio") and STYLE_PROFILES[a.preset][0] is not None:env["AURALUNA_BPM"]=str(STYLE_PROFILES[a.preset][0])
+            elif a.engine in ("fast","studio","trained") and STYLE_PROFILES[a.preset][0] is not None:env["AURALUNA_BPM"]=str(STYLE_PROFILES[a.preset][0])
             if editable and count==1:env["AURALUNA_STEMS"]="1"
             env.pop("AURALUNA_QUALITY_REVISION",None)
             for attempt in range(3):
                 env["AURALUNA_PERFORMANCE_SEED"]=str(seed_for(musical_v,i,attempt,"performance"))
                 try:
-                    run([sys.executable,str(HERE/"compose_preview.py"),"--mood",mood,"--seconds",str(section_seconds),"--midi-only","--engine",a.engine],folder/"compose.log",env)
-                    midi=max((isolated/"productions").rglob("arrangement.mid"),key=lambda p:p.stat().st_mtime)
+                    if a.engine=="trained":
+                        from producer_brain import produce as choose_candidate
+                        from trained_instruments import PROGRAMS
+                        midi=isolated/"productions"/f"candidate_{attempt}"/"arrangement.mid"
+                        midi.parent.mkdir(parents=True,exist_ok=True)
+                        trained_report=choose_candidate({"programs":[PROGRAMS[n] for n in instruments.split(",")],"seconds":section_seconds,"bpm":a.bpm or STYLE_PROFILES[a.preset][0] or 60,"mood":a.preset,"seed":seed_for(musical_v,i,attempt,"trained")%2**31},midi,HERE/"skytnt_provider.py",candidates=2,timeout=900)
+                        env["AURALUNA_TRAINED_ENSEMBLE"]="1"
+                        env["AURALUNA_TRAINED_PERFORMANCE"]="1"
+                    else:
+                        run([sys.executable,str(HERE/"compose_preview.py"),"--mood",mood,"--seconds",str(section_seconds),"--midi-only","--engine",a.engine],folder/"compose.log",env)
+                        midi=max((isolated/"productions").rglob("arrangement.mid"),key=lambda p:p.stat().st_mtime)
                     # Hash note content, not MIDI file metadata.
                     import pretty_midi
                     m=pretty_midi.PrettyMIDI(str(midi))
@@ -322,6 +336,7 @@ for v in range(1,a.variations+1):
                         outside=sum(n.end-n.start for n in events if n.pitch%12 not in pitch_classes)
                         review["plan_alignment"]={"tonic_midi":ai_score["tonic"],"mode":ai_score["mode"],"out_of_scale_duration_fraction":outside/max(duration,1e-9) if events else None,"requested_instruments":sorted(expected),"rendered_instruments":sorted(rendered),"tempo_bpm":a.bpm,"scope":"MIDI pitch classes and renderer manifest; not acoustic pitch or natural-language interpretation"}
                         if mood=="deep_sleep" and events and outside/max(duration,1e-9)>.15:concerns.append("excessive off-scale note duration")
+                    if a.engine=="trained":review["trained_candidate_selection"]=trained_report
                     review["concerns"]=concerns
                     review["producer_revision"]={"attempt":attempt+1,"maximum_attempts":3,"previous_feedback":json.loads(env.get("AURALUNA_PRODUCER_CONCERNS","[]")),"subjective_listening_verified":False}
                     if concerns and attempt<2:
@@ -678,7 +693,7 @@ for v in range(1,a.variations+1):
         quality["normalization"]=normalization
         if normalization["peak_constrained"]:quality["warnings"].append("Loudness target limited by peak headroom or maximum gain; dynamics preserved.")
     quality["seed_variation"]=musical_v
-    quality["composition_seed"]=creative_seed if a.engine in ("fast","studio") else None
+    quality["composition_seed"]=creative_seed if a.engine in ("fast","studio","trained") else None
     quality["stems"]={"available":[p.name for p in sorted(folder.glob("stem_*.flac"))],"scope":"Individual instrument and nature tracks before shared mastering. Nature tracks include their original layer gain and timing."}
     quality["nature_layers_db"]=layers
     quality["nature_mix_normalization"]=layer_scale
@@ -686,7 +701,7 @@ for v in range(1,a.variations+1):
     if stats["limited_samples"]>stats["samples"]*.01:quality["warnings"].append("Frequent peak limiting; review dynamics.")
     similarities=[x["similarity"] for k,x in state["sections"].items() if k.startswith(f"{v}:") and x.get("similarity") is not None]
     quality["composition_analysis"]={"method":"MIDI upper-voice interval 4-gram weighted Jaccard (heuristic)","sections":count,"max_similarity":max(similarities,default=None),"comparisons_available":len(similarities),"scope":"MIDI only; does not measure recorded phrases, nature loops or perceived audio repetition"}
-    if a.engine in ("fast","studio") and a.composition=="independent" and any(x>.85 for x in similarities):quality["warnings"].append("Some MIDI sections remain highly similar; audition for repetition.")
+    if a.engine in ("fast","studio","trained") and a.composition=="independent" and any(x>.85 for x in similarities):quality["warnings"].append("Some MIDI sections remain highly similar; audition for repetition.")
     if ai_score is not None:
         quality["ai_composer"]={"score":ai_score,"bpm":a.bpm,"mastering":a.mastering,"tuning":a.tuning,"playback_speed":1.0,"quality_scope":"Technical analysis and peak-constrained mastering; subjective listening not performed."}
         if quality["loudness"]["status"]!="measured" or quality["loudness"]["true_peak_dbtp"]>true_peak_limit:raise RuntimeError("AI master failed decoded loudness or true peak verification")
@@ -732,7 +747,7 @@ for v in range(1,a.variations+1):
     os.replace(temp,final)
     (folder/"licences.json").write_text(json.dumps(approved_licences,indent=2))
     quality["source_licence_policy"]={"status":"passed","policy":"CC0 or public domain only","scope":"Declared source records; not independent copyright or model-rights clearance"}
-    done.write_text(json.dumps({"engine":a.engine if mood else "nature","composition":a.composition if mood and a.engine in ("fast","studio") else None,"seconds":a.seconds,"sample_rate":SR,"file":final.name,"quality":quality,"licence_note":"Selected source records passed CC0/public-domain policy; model output rights and copyright claims are not guaranteed."},indent=2))
+    done.write_text(json.dumps({"engine":a.engine if mood else "nature","composition":a.composition if mood and a.engine in ("fast","studio","trained") else None,"seconds":a.seconds,"sample_rate":SR,"file":final.name,"quality":quality,"licence_note":"Selected source records passed CC0/public-domain policy; model output rights and copyright claims are not guaranteed."},indent=2))
     for section in folder.glob("section_*.flac"):section.unlink()
     print(f"PERF final mix and export: {time.monotonic()-export_started:.1f}s",flush=True)
     print("COMPLETE:",final,flush=True)
