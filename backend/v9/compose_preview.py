@@ -298,39 +298,38 @@ if a.engine=="fast":
     midi.write(str(out/"arrangement.mid"))
     print("FAST MIDI READY:",out/"arrangement.mid",flush=True)
     raise SystemExit(0)
-# Compose a genuinely new harmonic and melodic prompt for every section.
-# Do not transpose the same twelve-note phrase.
-key=int(rng.choice([45,47,48,50,52,53,55,57]))
-mode=int(rng.integers(0,3))
-scale=([0,2,4,5,7,9,11],[0,2,3,5,7,9,10],[0,2,4,5,7,9,10])[mode]
-progressions=[(0,3,5,0),(0,5,1,4),(0,2,3,0),(5,3,0,4),(0,1,5,3),(0,4,2,5),(3,0,5,4),(0,5,3,2)]
-roots=progressions[int(rng.integers(len(progressions)))]
+# Original, phrase-shaped introduction for neural continuation.
+# Related question and answer phrases share a melodic contour.
+key=int(rng.choice([48,50,53,55,57]))
+minor=a.mood=="deep_sleep"
+scale=(0,2,3,5,7,8,10) if minor else (0,2,4,5,7,9,11)
+roots=(0,5,3,0) if minor else (0,5,3,0)
 speed={"deep_sleep":1.3,"luxury_spa":1.0,"meditation":1.2,"peaceful_piano":1.1,"study_focus":.95}[a.mood]
 seed=pretty_midi.PrettyMIDI()
 track=pretty_midi.Instrument(0)
-previous=key+19
-edges=np.concatenate(([0.],np.cumsum(rng.uniform(3.0,4.4,4))))
-edges*=14.6/edges[-1]
 def add_prompt(p,t,d,v):
     end=min(14.95,t+d)
-    if end>t:track.notes.append(pretty_midi.Note(int(np.clip(v,32,65)),int(p),float(t),float(end)))
+    if end>t:track.notes.append(pretty_midi.Note(int(np.clip(v,28,65)),int(p),float(t),float(end)))
+def pitch(degree,lo,hi,center):
+    pc=(key+scale[degree%7])%12
+    return min((p for p in range(lo,hi+1) if p%12==pc),key=lambda p:abs(p-center))
+themes=((2,4,3,2),(2,1,0,1),(2,4,5,4),(3,2,1,0))
+edges=np.array([0.,3.65,7.35,11.,14.9])
+inner=key+7
+previous=key+16
 for i,degree in enumerate(roots):
     t=float(edges[i]);length=float(edges[i+1]-t)
-    chord=[(degree+j)%7 for j in (0,2,4,6)]
-    root_pc=(key+scale[degree])%12
-    bass=min((p for p in range(39,59) if p%12==root_pc),key=lambda p:abs(p-(key-5)))
-    add_prompt(bass,t,length*.90,rng.integers(39,48))
-    for j,d in enumerate(rng.permutation(chord[1:])[:int(rng.integers(2,4))]):
-        pc=(key+scale[int(d)])%12
-        p=min((p for p in range(50,69) if p%12==pc),key=lambda p:abs(p-(key+8)))
-        add_prompt(p,t+length*(.08+j*.20),length*(.72-j*.12),rng.integers(36,47))
-    slots=np.array([.18,.36,.56,.77,.88]); n=int(rng.integers(2,5)) if a.mood!="deep_sleep" else int(rng.integers(1,3))
-    for slot in sorted(rng.choice(slots,size=n,replace=False)+rng.uniform(-.035,.035,n)):
-        d=int(rng.choice(chord if rng.random()<.8 else range(7)))
-        pc=(key+scale[d])%12
-        options=[p for p in range(60,82) if p%12==pc]
-        previous=min(options,key=lambda p:abs(p-previous)+rng.uniform(0,6))
-        add_prompt(previous,t+length*slot,length*rng.uniform(.18,.42),rng.integers(44,61))
+    arc=math.sin(math.pi*(i+.5)/4)
+    bass=pitch(degree,43,55,key-3)
+    add_prompt(bass,t+.04,length*.91,34+3*arc)
+    for j,d in enumerate((degree+4,degree+2,degree+4)):
+        inner=pitch(d,52,66,inner)
+        add_prompt(inner,t+length*(.22+j*.25),length*.53,32+3*arc)
+    slots=(.10,.34,.57,.79) if i!=3 else (.08,.29,.48,.70)
+    for j,(d,slot) in enumerate(zip(themes[i],slots)):
+        previous=pitch(d,62,81,previous)
+        next_slot=slots[j+1] if j+1<len(slots) else 1.03
+        add_prompt(previous,t+slot*length,length*(next_slot-slot+.035),42+4*arc+(2 if j==1 else 0))
 seed.instruments.append(track)
 seed.write(str(out/"seed.mid"))
 started=time.monotonic()
