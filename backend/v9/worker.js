@@ -34,7 +34,7 @@ function validate(r){
  if(natureOnly&&out.variations!==1)throw Error("Nature-only mode supports one variation.");
  if(out.seconds*out.variations>(natureOnly?43200:out.engine==="aria"?900:3600))throw Error("Combined duration exceeds the per-job limit.");
  if(out.seconds>900&&!["mp3","m4a"].includes(out.format))throw Error("For tracks longer than 15 minutes, choose MP3 or YouTube Ready AAC.");
- if(out.instruments?.some(x=>['clarinet','oboe','bassoon','nylon_guitar','upright_piano','steel_guitar','steinway_b','concert_harp','orchestral_flute','cello_section'].includes(x))&&(!['fast','studio'].includes(out.engine)||out.seconds*out.variations>180||r.extension||r.regenerate))throw Error('Experimental woodwinds require Fast or Studio, up to 3 total minutes, no extension or regeneration.');
+ if(out.instruments?.some(x=>['clarinet','oboe','bassoon','nylon_guitar','upright_piano','steel_guitar','steinway_b','concert_harp','orchestral_flute','cello_section'].includes(x))&&((!['fast','studio'].includes(out.engine)&&!(out.instruments.length===1&&out.instruments[0]==='steinway_b'))||out.seconds*out.variations>180||r.extension||r.regenerate))throw Error('Experimental woodwinds require Fast or Studio, up to 3 total minutes, no extension or regeneration.');
  if(r.extension!==undefined){
   const e=r.extension;
   if(!e||typeof e!=="object"||!/^auraluna-[a-f0-9]{32}$/.test(e.slug)||![1,2,3].includes(e.variation)||!["wav","flac"].includes(e.format)||out.format!=="flac"||out.variations!==1||out.seconds<75||out.seconds>900)throw Error("Extension requires a 60-second lossless preview, one FLAC output and total duration 75–900 seconds.");
