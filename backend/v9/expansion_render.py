@@ -95,11 +95,30 @@ def dynamic(r):
     if d.startswith("p"):return 35
     return min(115,25+int(d.lstrip("vl"))*20)
 
+def piano_pedal_releases(notes):
+    """Approximate harmonic half-pedalling with recorded tails, not synthetic strings."""
+    # Bass changes are conservative pedal reset markers. Group rolled attacks.
+    bass=[]
+    for n in notes:
+        if n.pitch>=60:continue
+        if not bass or n.start-bass[-1][0]>.12:
+            bass.append((n.start,n.pitch%12))
+    resets=[t for i,(t,p) in enumerate(bass) if i and p!=bass[i-1][1]]
+    from bisect import bisect_right
+    ends=[]
+    for n in notes:
+        i=bisect_right(resets,n.end)
+        # Preserve a modest overlap at harmonic boundaries, cap pedal wash.
+        cap=n.end+(1.45 if n.pitch<60 else 1.15)
+        ends.append(min(cap,resets[i]+.10) if i<len(resets) else cap)
+    return ends
+
 def render(root,bank,notes,frames,rng):
     root=Path(root);rows=index(str(root),bank)
     out=np.zeros((frames,2),np.float32)
     last=None
     ordered=sorted(notes,key=lambda n:n.start)
+    pedal_ends=piano_pedal_releases(ordered) if bank=="steinway_b" else []
     next_same={};reattacks={}
     if bank=="steinway_b":
         for i in range(len(ordered)-1,-1,-1):
@@ -121,8 +140,8 @@ def render(root,bank,notes,frames,rng):
             x=piano_pitch(path,r["id"],n.pitch,r["measured_midi"])
             # Preserve the recorded decay, with a register-dependent release.
             # Shorten same-key tails at a reattack rather than stacking voices.
-            release=1.15 if n.pitch<60 else .9
-            end=min(frames,start+len(x),round((n.end+release)*SR))
+            release=1.45 if n.pitch<60 else 1.15
+            end=min(frames,start+len(x),round(pedal_ends[i]*SR))
             if i in reattacks:end=min(end,round((reattacks[i]+.06)*SR))
             length=end-start
             if length<=0:continue
