@@ -74,6 +74,48 @@ class Checks(unittest.TestCase):
                     part=samples[int((center-.5)*sr):int((center+.5)*sr)]
                     self.assertGreater(np.sqrt(np.mean(part**2)),.025)
                 print("Transition fixture",fmt,"seconds",len(samples)/sr,"peak",float(np.max(np.abs(samples))))
+    def test_acoustic_v2_renderer(self):
+        import acoustic_v2_render as av
+        import hashlib
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        # Synthetic test fixtures, never distributed or used in production.
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);bank="meta_piano";(root/bank).mkdir()
+            records=[]
+            for pitch in range(21,109):
+                filename=f"note{pitch}.wav"
+                t=np.arange(4800)/48000
+                sf.write(root/bank/filename,.1*np.sin(2*np.pi*440*t),48000,subtype="PCM_24")
+                records.append(dict(file=filename,midi_note=pitch,velocity_layer=1,velocity_range=[1,127],string=None,sha256=hashlib.sha256((root/bank/filename).read_bytes()).hexdigest()))
+            def save(items):
+                av.index.cache_clear()
+                (root/"instrument_sample_map.json").write_text(json.dumps({bank:dict(license="CC0-1.0",samples=items)}))
+            with patch.dict(av.COUNTS,{bank:88}):
+                save(records)
+                notes=[SimpleNamespace(pitch=60,start=.1,end=.2,velocity=40)]
+                audio=av.render(root,bank,notes,48000,np.random.default_rng(42))
+                self.assertEqual(audio.shape,(48000,2))
+                self.assertTrue(np.isfinite(audio).all())
+                self.assertGreater(np.max(np.abs(audio)),.01)
+                self.assertEqual(float(np.max(np.abs(audio[:4800]))),0.)
+                save([*records[:-1],records[0]])
+                with self.assertRaisesRegex(RuntimeError,"Duplicate"):av.index(bank,str(root))
+                save(records)
+                (root/bank/records[0]["file"]).unlink()
+                with self.assertRaisesRegex(RuntimeError,"Missing"):av.index(bank,str(root))
+                bad=root/bank/"bad.wav"
+                sf.write(bad,np.zeros(4800),48000,subtype="PCM_24")
+                with self.assertRaisesRegex(RuntimeError,"Invalid acoustic recording"):av.read(str(bad),hashlib.sha256(bad.read_bytes()).hexdigest())
+                with self.assertRaisesRegex(RuntimeError,"checksum"):av.read(str(bad),"0"*64)
+            av.index.cache_clear();av.read.cache_clear()
+
+    def test_premium_acoustic_request(self):
+        for name in ("upright_piano","nylon_guitar","steel_guitar"):
+            req=dict(job="AcousticTest",instruments=[name],nature_layers={},seconds=60,engine="studio",format="flac")
+            self.assertEqual(normalize(req)["instruments"],[name])
+            with self.assertRaises(ValueError):normalize({**req,"seconds":181})
+
     def test_pcm24_prefix(self):
         with tempfile.TemporaryDirectory() as tmp:
             p=Path(tmp)/"test.flac"
