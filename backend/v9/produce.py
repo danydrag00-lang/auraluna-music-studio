@@ -220,7 +220,7 @@ for v in range(1,a.variations+1):
                 (isolated/d).symlink_to(ROOT/d,target_is_directory=True)
             env=dict(os.environ,AURALUNA_ROOT=str(isolated),AURALUNA_TONIC=str([48,50,53,55,57][int(hashlib.sha256((creative_seed+str(musical_v)).encode()).hexdigest(),16)%5]))
             if a.engine in ("fast","studio"):env["AURALUNA_PERFORMANCE_SEED"]=str(seed_for(musical_v,i,"performance"))
-            env.update(AURALUNA_FLUTE_STYLE=a.preset,AURALUNA_SECTION=str(i),AURALUNA_SECTIONS=str(count),AURALUNA_MOTIF_SEED=str(int(hashlib.sha256((creative_seed+":"+str(musical_v)+(":"+str(i) if a.composition=="independent" else "")).encode()).hexdigest()[:16],16)),AURALUNA_COMPOSITION=a.composition)
+            env.update(AURALUNA_TRAINED_PERFORMANCE="1" if a.engine=="aria" else "0",AURALUNA_FLUTE_STYLE=a.preset,AURALUNA_SECTION=str(i),AURALUNA_SECTIONS=str(count),AURALUNA_MOTIF_SEED=str(int(hashlib.sha256((creative_seed+":"+str(musical_v)+(":"+str(i) if a.composition=="independent" else "")).encode()).hexdigest()[:16],16)),AURALUNA_COMPOSITION=a.composition)
             if ai_score is not None:env["AURALUNA_TONIC"]=str(ai_score["tonic"])
             env.pop("AURALUNA_BPM",None)
             if a.bpm is not None:env["AURALUNA_BPM"]=str(a.bpm)
