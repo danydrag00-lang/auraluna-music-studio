@@ -69,8 +69,10 @@ premium=[p.parent for p in inputs.rglob("instrument_sample_map.json") if p.is_fi
 if len(premium)>1:raise RuntimeError("Multiple Acoustic V2 dataset roots")
 # Keep existing felt piano distinct; upgrade nylon guitar only for now.
 premium_requested={n:b for n,b in {"nylon_guitar":"meta_nylon_guitar","upright_piano":"meta_piano","steel_guitar":"meta_steel_guitar"}.items() if n in r["instruments"]}
+expansion_requested={n:b for n,b in {"steinway_b":"steinway_b","concert_harp":"concert_harp","orchestral_flute":"flute","cello_section":"cello"}.items() if n in r["instruments"]}
+expansion=[p.parent for p in inputs.rglob("expansion-index.json") if p.is_file()]
 categories=["licenses"]
-if r["instruments"]:categories.extend("instruments/"+name for name in r["instruments"] if name not in woodwinds and name not in premium_requested)
+if r["instruments"]:categories.extend("instruments/"+name for name in r["instruments"] if name not in woodwinds and name not in premium_requested and name not in expansion_requested)
 categories.extend("nature/"+name for name in r.get("nature_layers",{}))
 if not nature_only and not fast:categories.append("models/model.safetensors")
 required=tuple(categories)
@@ -161,6 +163,11 @@ if premium and premium_requested:
     print("Acoustic V2 activated: "+", ".join(premium_requested.values()),flush=True)
 elif premium_requested:
     raise RuntimeError("Premium Acoustic V2 dataset missing; attach the private dataset")
+if expansion_requested:
+    if len(expansion)!=1:raise RuntimeError("Expected one mounted acoustic expansion dataset")
+    from expansion_render import index as expansion_index
+    for bank in expansion_requested.values():expansion_index(str(expansion[0]),bank)
+    os.environ["AURALUNA_EXPANSION"]=str(expansion[0])
 if woodwinds:
     from woodwind_bank import install
     install(root,woodwinds)
