@@ -97,6 +97,37 @@ for t in np.arange(0,a.seconds-1,4):
         choices=sorted({next(p for p in range(60,72) if p%12==pc) for pc in pcs})
         for j,p in enumerate(choices[:3]):
             parts["harp"].append(note(p,t+.25+j*.45,t+2.5+j*.45,rng.integers(33,43)))
+# Let the upper voice of the composition guide a melodic lead, rather
+# than selecting one arbitrary chord tone every four seconds.
+if os.environ.get("AURALUNA_REGENERATE")!="1":
+    melodic_roles=[k for k in ("flute","oboe","clarinet","cello","bassoon") if k in parts]
+    groups=[]
+    for n in notes:
+        if not groups or n.start-groups[-1][0].start>.055:groups.append([])
+        groups[-1].append(n)
+    melody_notes=[max(g,key=lambda n:n.pitch) for g in groups]
+    if melodic_roles and melody_notes:
+        leader=melodic_roles[0]
+        ranges={"flute":(65,81),"oboe":(60,79),"clarinet":(55,76),"cello":(48,67),"bassoon":(40,64)}
+        lo,hi=ranges[leader];prior=(lo+hi)//2
+        directed=[]
+        piano_present=any(k in parts for k in ("felt_piano","grand_piano","upright_piano"))
+        for j,n in enumerate(melody_notes):
+            if n.start>=a.seconds-.15:continue
+            # With piano, use alternating response phrases; otherwise carry the melody.
+            if piano_present and int(n.start//8)%2==0:continue
+            if directed and n.start-directed[-1].start<.38:continue
+            choices=[p for p in range(lo,hi+1) if p%12==n.pitch%12]
+            if not choices:continue
+            p=min(choices,key=lambda x:abs(x-prior)+.35*abs(x-n.pitch))
+            start=n.start+(.12 if piano_present else .025)
+            end=min(a.seconds,max(start+.20,n.end))
+            if end<=start:continue
+            if directed and directed[-1].end>start-.045:
+                directed[-1].end=max(directed[-1].start+.05,start-.045)
+            directed.append(note(p,start,end,int(np.clip(n.velocity*.75+6,30,55))))
+            prior=p
+        if directed:parts[leader]=directed
 style=os.environ.get("AURALUNA_FLUTE_STYLE")
 if "flute" in parts and style in ("morning_flute","garden_flute","moonlit_flute"):
     from flute_songs import melody
