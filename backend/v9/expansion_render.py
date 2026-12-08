@@ -156,7 +156,10 @@ def render(root,bank,notes,frames,rng):
             f=Fraction(1/ratio).limit_denominator(1000)
             y=resample_poly(x,f.numerator,f.denominator,axis=0)[:length].copy()
         length=len(y)
-        a=min(length//2,int((.09 if sustained else .008)*SR))
+        # Soft piano attacks follow the requested playing velocity, while
+        # retaining the recorded hammer transient rather than synthesizing it.
+        attack=(.012+.018*max(0.,min(1.,(48-n.velocity)/24))) if bank=="steinway_b" else (.09 if sustained else .008)
+        a=min(length//2,int(attack*SR))
         b=min(length//2,int(release*SR))
         if a:y[:a]*=(.5-.5*np.cos(np.linspace(0,np.pi,a)))[:,None]
         if b:y[-b:]*=(.5+.5*np.cos(np.linspace(0,np.pi,b)))[:,None]
