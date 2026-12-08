@@ -687,6 +687,20 @@ function addReports(slug,files){
      const release=q.release_verification;
      field("Final release verification",release?.status==="verified"?"Quality verified · automated checks":release?.status==="rejected"?"Rejected":"Not verified under current release policy");
      field("Artistic listening",release?.artistic_listening||"Not recorded");
+     field("Producer engine selection",q.ai_composer?.score?.engineReason||"Manual or legacy production");
+     const reviewKey="auraluna-artistic-review-v1:"+slug+":"+name;
+     const rubric=["Melodic expression","Natural instrumental performance","Musical flow and development","Emotional suitability","Harmonic coherence","Instrumental balance","Recording quality","Smooth transitions"];
+     let savedReview=null;try{savedReview=JSON.parse(localStorage.getItem(reviewKey)||"null")}catch{}
+     const review=document.createElement("details"),reviewHeading=document.createElement("summary"),intro=document.createElement("p");
+     reviewHeading.textContent="Artistic listening review";intro.textContent="Listen to the entire variation before rating. This is your assessment, not an AI listening score. Saved in this browser.";
+     review.append(reviewHeading,intro);
+     const selectors=rubric.map((criterion,i)=>{const label=document.createElement("label"),select=document.createElement("select");label.textContent=criterion+" ";for(let v=0;v<=5;v++){const option=document.createElement("option");option.value=String(v);option.textContent=v===0?"Not rated":v+" / 5";select.append(option)}select.value=String(savedReview?.ratings?.[i]||0);label.append(select);review.append(label);return select;});
+     const notes=document.createElement("textarea"),save=document.createElement("button"),status=document.createElement("p");
+     notes.placeholder="Describe any robotic timing, unnatural tone, noise or musical problems";notes.maxLength=2000;notes.value=savedReview?.notes||"";notes.setAttribute("aria-label","Artistic listening notes");
+     save.type="button";save.textContent="Save listening review";save.className="v9-secondary";status.setAttribute("role","status");
+     const showReview=r=>{status.textContent=r?"User listening review: "+r.decision+" · "+r.score+"/100 · "+r.date:"Artistic approval pending listening review.";};showReview(savedReview);
+     save.onclick=()=>{const ratings=selectors.map(el=>Number(el.value));if(ratings.some(v=>!Number.isInteger(v)||v<1||v>5)){status.textContent="Rate all eight criteria after listening.";return}const weights=[20,20,15,15,10,10,5,5];const score=ratings.reduce((sum,v,i)=>sum+v*weights[i]/5,0);const record={ratings,score,decision:score>=85&&ratings.every(v=>v>=4)?"user approved":"revision requested",notes:notes.value,date:new Date().toISOString()};try{localStorage.setItem(reviewKey,JSON.stringify(record));showReview(record)}catch{status.textContent="Could not save review in browser storage."}};
+     review.append(notes,save,status);panel.append(review);
      if(release?.failures?.length)field("Release failures",release.failures.join("; "));
      const opening=q.opening_arrangement;
      if(opening?.enabled){
