@@ -117,6 +117,27 @@ if a.mood=="deep_sleep" and os.environ.get("AURALUNA_REGENERATE")!="1":
                 n.end=min(n.end,n.start+2.8)
 
 parts={n:[note(v.pitch,v.start,v.end,v.velocity) for v in parts[roles.get(n,n)]] for n in names}
+# Shared phrase timing and melody/accompaniment balance, not random per-note jitter.
+if a.mood in ("luxury_spa","deep_sleep","meditation") and "steinway_b" in parts and os.environ.get("AURALUNA_REGENERATE")!="1":
+    ns=sorted(parts["steinway_b"],key=lambda n:(n.start,n.pitch))
+    groups=[]
+    for n in ns:
+        if not groups or n.start-groups[-1][0].start>.035:groups.append([])
+        groups[-1].append(n)
+    shaped=[]
+    for g in groups:
+        t=g[0].start
+        phrase=math.sin(2*math.pi*t/16)
+        offset=.025*phrase
+        top=max(n.pitch for n in g)
+        for j,n in enumerate(g):
+            start=max(0.,n.start+offset+min(j,4)*.009)
+            end=min(a.seconds,n.end+offset+.075)
+            if end<=start+.025:continue
+            v=int(np.clip(44+(n.velocity-50)*.55+4*phrase+(3 if n.pitch==top else -5),28,65))
+            shaped.append(note(n.pitch,start,end,v))
+    if shaped:parts["steinway_b"]=shaped
+
 # Introduce voices gradually on the opening section only. Do not restart
 # the intro on every section or alter a regenerated individual stem.
 intro_enabled=a.mood in ("deep_sleep","luxury_spa","meditation") and int(os.environ.get("AURALUNA_SECTION","0"))==0 and os.environ.get("AURALUNA_REGENERATE")!="1"
