@@ -14,6 +14,10 @@ def main():
     ends=e.piano_pedal_releases(notes)
     assert abs(ends[0]-.9)<1e-8 and abs(ends[1]-.9)<1e-8
     assert ends[2]>1.3 and ends[3]<=2.65+1e-8
+    controls=[SimpleNamespace(number=64,time=.2,value=127),SimpleNamespace(number=64,time=1.2,value=0)]
+    actual=e.recorded_pedal_ends(notes,controls,4*e.SR)
+    assert np.allclose(actual,[1.55,1.55,1.65,1.85])
+    assert e.recorded_pedal_ends([note(60,0,.5)],[],e.SR)==[.85]
     with tempfile.TemporaryDirectory() as tmp:
         root=Path(tmp);bank=root/"steinway_b"/"steinway_b";bank.mkdir(parents=True)
         rows=[]
@@ -32,7 +36,13 @@ def main():
         assert y.shape==(4*e.SR,2) and np.isfinite(y).all()
         assert np.max(np.abs(y))>0.001 and np.max(np.abs(y))<1
         assert np.max(np.abs(y[-1000:]))==0
+        pedal_audio=e.render(root,"steinway_b",notes,4*e.SR,np.random.default_rng(1),pedal_controls=controls)
+        assert pedal_audio.shape==y.shape and np.isfinite(pedal_audio).all()
+        assert not np.array_equal(pedal_audio,y)
         f=bank/rows[0]["path"]
+        metrics=e.sample_diagnostics(str(f),rows[0]["id"])
+        assert metrics["terminal_noise_candidate"] and metrics["near_full_scale_fraction"]==0
+        assert metrics["terminal_rms_dbfs"] < -80
         assert hashlib.sha256(f.read_bytes()).hexdigest()==rows[0]["id"]
         # Explicit rejection of ambiguous nesting.
         (bank.parent/"manifest.json").write_text("{}")
