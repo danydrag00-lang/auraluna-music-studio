@@ -1,0 +1,69 @@
+"""Headless SkyTNT inference provider for trained_composer.generate.
+Requires a local checkout of upstream revision f504d5cb58f769ab0f2909c679238f6621034573
+and a compatible safetensors checkpoint with config.json beside it.
+No model download or rule-based fallback is performed.
+"""
+import json
+import os
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+def main():
+    request_path, output_path = map(Path, sys.argv[1:3])
+    request = json.loads(request_path.read_text())
+    checkout = Path(os.environ["AURALUNA_SKYTNT_SOURCE"]).resolve()
+    weights = Path(os.environ["AURALUNA_SKYTNT_WEIGHTS"]).resolve()
+    if not (checkout / "app.py").is_file() or weights.suffix != ".safetensors" or not weights.is_file():
+        raise RuntimeError("Missing SkyTNT checkout or safetensors model")
+    sys.path.insert(0, str(checkout))
+    import torch
+    import numpy as np
+    import pretty_midi
+    import app as upstream
+    import MIDI
+    programs = request["programs"]
+    seconds = float(request["seconds"])
+    bpm = int(request.get("bpm", 60))
+    if not 1 <= len(programs) <= 15 or len(set(programs)) != len(programs) or any(type(p) is not int or not 0 <= p <= 127 for p in programs):
+        raise ValueError("Specify 1–15 unique General MIDI programs")
+    if not 15 <= seconds <= 120 or not 30 <= bpm <= 140:
+        raise ValueError("Supported duration 15–120 seconds and tempo 30–140 BPM")
+    device = "cuda" if torch.cuda.is_available() else "cpu"
+    upstream.opt = SimpleNamespace(device=device)
+    if upstream.load_model(str(weights), "auto", None) != "success":
+        raise RuntimeError("SkyTNT checkpoint configuration unavailable")
+    tok = upstream.tokenizer
+    channels = [c for c in range(16) if c != 9][:len(programs)]
+    prompt = [[tok.bos_id] + [tok.pad_id] * (tok.max_token_seq - 1)]
+    prompt.append(tok.event2tokens(["set_tempo", 0, 0, 0, bpm]))
+    for i, (channel, program) in enumerate(zip(channels, programs)):
+        prompt.append(tok.event2tokens(["patch_change", 0, 0, i+1, channel, program]))
+    rows = list(prompt)
+    generator = torch.Generator(device=device).manual_seed(int(request.get("seed", 0)))
+    with torch.inference_mode():
+        for token in upstream.generate(np.asarray(prompt, dtype=np.int64),
+                batch_size=1, max_len=min(4096, len(prompt)+max(256,int(seconds*20))),
+                temp=.85, top_p=.95, top_k=32, disable_patch_change=True,
+                disable_channels=[c for c in range(16) if c not in channels],
+                generator=generator):
+            rows.append(token[0].tolist())
+    raw = output_path.with_suffix(".raw.mid")
+    try:
+        raw.write_bytes(MIDI.score2midi(tok.detokenize(rows)))
+        midi = pretty_midi.PrettyMIDI(str(raw))
+        for track in midi.instruments:
+            track.notes = [n for n in track.notes if n.start < seconds]
+            for note in track.notes:
+                note.end = min(note.end, seconds)
+        midi.instruments = [t for t in midi.instruments if t.notes and not t.is_drum]
+        if midi.get_end_time() < seconds*.65:
+            raise RuntimeError("Model ended too early; reject rather than loop")
+        if {t.program for t in midi.instruments} != set(programs):
+            raise RuntimeError("Model did not produce all requested instruments")
+        midi.write(str(output_path))
+    finally:
+        raw.unlink(missing_ok=True)
+
+if __name__ == "__main__":
+    main()
