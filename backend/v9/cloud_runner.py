@@ -68,9 +68,9 @@ guitar="nylon_guitar" in r["instruments"]
 premium=[p.parent for p in inputs.rglob("instrument_sample_map.json") if p.is_file() and all((p.parent/n).is_dir() for n in ("meta_piano","meta_nylon_guitar","meta_steel_guitar"))]
 if len(premium)>1:raise RuntimeError("Multiple Acoustic V2 dataset roots")
 # Keep existing felt piano distinct; upgrade nylon guitar only for now.
-premium_requested={"nylon_guitar":"meta_nylon_guitar"} if guitar else {}
+premium_requested={n:b for n,b in {"nylon_guitar":"meta_nylon_guitar","upright_piano":"meta_piano","steel_guitar":"meta_steel_guitar"}.items() if n in r["instruments"]}
 categories=["licenses"]
-if r["instruments"]:categories.extend("instruments/"+name for name in r["instruments"] if name not in woodwinds and name!="nylon_guitar")
+if r["instruments"]:categories.extend("instruments/"+name for name in r["instruments"] if name not in woodwinds and name not in premium_requested)
 categories.extend("nature/"+name for name in r.get("nature_layers",{}))
 if not nature_only and not fast:categories.append("models/model.safetensors")
 required=tuple(categories)
