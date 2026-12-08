@@ -660,7 +660,7 @@ for v in range(1,a.variations+1):
     if mood and len(quality["render_review"])!=count:failures.append("missing section review")
     if stats["limited_samples"]>stats["samples"]*.01:failures.append("frequent peak limiting")
     if a.mastering=="sleep" and loud["status"]=="measured":
-        if not -26<=loud["integrated_lufs"]<=-17:failures.append("sleep loudness outside delivery tolerance")
+        if not -30<=loud["integrated_lufs"]<=-24:failures.append("sleep loudness outside delivery tolerance")
         if loud.get("range_lu") is None:failures.append("loudness range unavailable")
         elif a.seconds>=30 and loud["range_lu"]>14:failures.append("excessive sleep loudness range")
         elif a.seconds>=30 and loud["range_lu"]>8:quality["warnings"].append("Sleep loudness range exceeds preferred 8 LU target after bounded mastering revisions")
