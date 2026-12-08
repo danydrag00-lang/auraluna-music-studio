@@ -47,6 +47,26 @@ def read(path,digest):
     if np.max(np.abs(x))<1e-5:raise RuntimeError("Silent expansion audio")
     return x
 
+@lru_cache(maxsize=128)
+def sample_diagnostics(path,digest):
+    """Objective recording diagnostics, not a claim of noise-free audio."""
+    x=read(path,digest)
+    peak=float(np.max(np.abs(x)))
+    result={"peak_dbfs":20*math.log10(max(peak,1e-12)),
+            "near_full_scale_fraction":float(np.mean(np.abs(x)>=.999)),
+            "dc_offset":float(np.max(np.abs(np.mean(x,axis=0)))),
+            "terminal_noise_candidate":False}
+    if len(x)>=SR:
+        tail=x[-SR//4:]
+        levels=np.array([np.sqrt(np.mean(b.astype(np.float64)**2)) for b in np.array_split(tail,5)])
+        rms=float(np.sqrt(np.mean(tail.astype(np.float64)**2)))
+        from scipy.signal import welch
+        _,power=welch(tail,fs=SR,nperseg=1024,axis=0)
+        flat=float(np.mean(np.exp(np.mean(np.log(power+1e-20),axis=0))/np.mean(power+1e-20,axis=0)))
+        result.update(terminal_rms_dbfs=20*math.log10(max(rms,1e-12)),terminal_spectral_flatness=flat,
+            terminal_noise_candidate=bool(1e-7<rms<peak*.002 and levels.max()<2*max(levels.min(),1e-9) and flat>.12))
+    return result
+
 @lru_cache(maxsize=16)
 def piano_prepared(path,digest):
     # Work on a copy of verified audio; never modify the source library.
@@ -132,6 +152,7 @@ def render(root,bank,notes,frames,rng,pedal_controls=None):
     root=Path(root);rows=index(str(root),bank)
     out=np.zeros((frames,2),np.float32)
     last=None
+    audited=set()
     ordered=sorted(notes,key=lambda n:n.start)
     pedal_ends=(recorded_pedal_ends(ordered,pedal_controls,frames) if pedal_controls else piano_pedal_releases(ordered)) if bank=="steinway_b" else []
     next_same={};reattacks={}
@@ -149,6 +170,9 @@ def render(root,bank,notes,frames,rng,pedal_controls=None):
         path=str(bank_directory(root,bank)/r["path"])
         start=round(n.start*SR)
         if start>=frames:continue
+        if bank=="steinway_b" and r["id"] not in audited:
+            audited.add(r["id"])
+            print("ACOUSTIC_SAMPLE_DIAGNOSTIC "+json.dumps({"sample":r["id"],"bank":bank,**sample_diagnostics(path,r["id"])}),flush=True)
         sustained=bank in ("flute","cello")
         release=.65 if sustained else .8
         if bank=="steinway_b":
