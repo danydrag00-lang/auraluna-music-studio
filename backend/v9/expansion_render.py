@@ -170,7 +170,7 @@ def render(root,bank,notes,frames,rng,pedal_controls=None):
         path=str(bank_directory(root,bank)/r["path"])
         start=round(n.start*SR)
         if start>=frames:continue
-        if bank=="steinway_b" and r["id"] not in audited:
+        if r["id"] not in audited:
             audited.add(r["id"])
             print("ACOUSTIC_SAMPLE_DIAGNOSTIC "+json.dumps({"sample":r["id"],"bank":bank,**sample_diagnostics(path,r["id"])}),flush=True)
         sustained=bank in ("flute","cello")
