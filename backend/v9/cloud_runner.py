@@ -65,8 +65,11 @@ inputs=Path("/kaggle/input")
 # Restore only assets needed by this request. Keep all attribution records.
 woodwinds=set(r["instruments"])&{"clarinet","oboe","bassoon"}
 guitar="nylon_guitar" in r["instruments"]
+premium=[p.parent for p in inputs.rglob("instrument_sample_map.json") if p.is_file() and all((p.parent/n).is_dir() for n in ("meta_piano","meta_nylon_guitar","meta_steel_guitar"))]
+if len(premium)>1:raise RuntimeError("Multiple Acoustic V2 dataset roots")
+# Keep existing felt piano distinct; upgrade nylon guitar only for now.
+premium_requested={"nylon_guitar":"meta_nylon_guitar"} if guitar else {}
 categories=["licenses"]
-if guitar:categories.append("instruments/grand_piano")
 if r["instruments"]:categories.extend("instruments/"+name for name in r["instruments"] if name not in woodwinds and name!="nylon_guitar")
 categories.extend("nature/"+name for name in r.get("nature_layers",{}))
 if not nature_only and not fast:categories.append("models/model.safetensors")
@@ -150,16 +153,14 @@ if nature_only:
     print("PERF nature-only: skipped Aria, model setup and FluidSynth",flush=True)
 else:
     subprocess.run([sys.executable,str(engine/"bootstrap.py")]+(["--acoustic-only"] if fast else []),check=True)
-# The premium dataset is separate from legacy assets. Use only exact bank maps.
-premium=[p.parent for p in inputs.rglob("instrument_sample_map.json") if p.is_file() and all((p.parent/n).is_dir() for n in ("meta_piano","meta_nylon_guitar","meta_steel_guitar"))]
-if len(premium)>1:raise RuntimeError("Multiple Acoustic V2 dataset roots")
-if premium:
+# Premium banks are mounted read-only; do not download legacy guitar.
+if premium and premium_requested:
+    from acoustic_v2_render import index
+    for bank in premium_requested.values():index(bank,str(premium[0]))
     os.environ["AURALUNA_ACOUSTIC_V2"]=str(premium[0])
-    print("Acoustic V2 mapped dataset found",flush=True)
-else:print("Acoustic V2 dataset not mounted",flush=True)
-if guitar:
-    from guitar_bank import install as install_guitar
-    install_guitar(root)
+    print("Acoustic V2 activated: "+", ".join(premium_requested.values()),flush=True)
+elif premium_requested:
+    raise RuntimeError("Premium Acoustic V2 dataset missing; attach the private dataset")
 if woodwinds:
     from woodwind_bank import install
     install(root,woodwinds)
