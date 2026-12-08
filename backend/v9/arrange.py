@@ -385,6 +385,9 @@ for name,ns in parts.items():
     if name in ("clarinet","oboe","bassoon"):
         from woodwind_bank import render
         x=render(root,name,ns,frames,rng)
+    elif name=="nylon_guitar" and os.environ.get("AURALUNA_ACOUSTIC_V2"):
+        from acoustic_v2_render import render
+        x=render(os.environ["AURALUNA_ACOUSTIC_V2"],"meta_nylon_guitar",ns,frames,rng,soft=a.mood!="study_focus")
     else:x=felt(ns) if name=="felt_piano" else acoustic(name,ns) if name in ("flute","cello") else font_render(name,ns)
     x=balance(clean_track(x,name),levels[name])*10**(gains.get(name,0)/20)
     x=intro_envelope(place(x,name),name)
