@@ -300,10 +300,11 @@ if a.engine=="fast":
     raise SystemExit(0)
 # Original, phrase-shaped introduction for neural continuation.
 # Related question and answer phrases share a melodic contour.
-key=int(rng.choice([48,50,53,55,57]))
-minor=a.mood=="deep_sleep"
+plan=json.loads(os.environ.get("AURALUNA_AI_SCORE","null"))
+key=plan["tonic"] if plan else int(rng.choice([48,50,53,55,57]))
+minor=plan["mode"]=="minor" if plan else a.mood=="deep_sleep"
 scale=(0,2,3,5,7,8,10) if minor else (0,2,4,5,7,9,11)
-roots=(0,5,3,0) if minor else (0,5,3,0)
+roots=tuple(plan["progression"][:4]) if plan else (0,5,3,0)
 speed={"deep_sleep":1.3,"luxury_spa":1.0,"meditation":1.2,"peaceful_piano":1.1,"study_focus":.95}[a.mood]
 seed=pretty_midi.PrettyMIDI()
 track=pretty_midi.Instrument(0)
@@ -314,6 +315,9 @@ def pitch(degree,lo,hi,center):
     pc=(key+scale[degree%7])%12
     return min((p for p in range(lo,hi+1) if p%12==pc),key=lambda p:abs(p-center))
 themes=((2,4,3,2),(2,1,0,1),(2,4,5,4),(3,2,1,0))
+if plan:
+    motif=plan["motif"]
+    themes=(tuple(motif[j%len(motif)] for j in range(4)),tuple(motif[(j+2)%len(motif)] for j in range(4)),tuple(motif[j%len(motif)] for j in range(4)),(motif[-1],2,1,roots[-1]))
 edges=np.array([0.,3.65,7.35,11.,14.9])
 inner=key+7
 previous=key+16
