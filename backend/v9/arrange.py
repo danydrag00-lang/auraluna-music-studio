@@ -134,7 +134,7 @@ if a.mood in ("luxury_spa","deep_sleep","meditation") and "steinway_b" in parts 
             start=max(0.,n.start+offset+min(j,4)*.009)
             end=min(a.seconds,n.end+offset+.075)
             if end<=start+.025:continue
-            v=int(np.clip(44+(n.velocity-50)*.55+4*phrase+(3 if n.pitch==top else -5),28,65))
+            v=int(np.clip(n.velocity+2*phrase+(1 if n.pitch==top else -3),24,42)) if a.mood=="deep_sleep" else int(np.clip(44+(n.velocity-50)*.55+4*phrase+(3 if n.pitch==top else -5),28,65))
             shaped.append(note(n.pitch,start,end,v))
     if shaped:parts["steinway_b"]=shaped
 
@@ -339,7 +339,7 @@ def soften_transients(x,name):
     if len(active)<20:return x
     ref=float(np.percentile(active,90))
     threshold=max(1e-6,ref*1.25)
-    depth=3.0 if name in ("felt_piano","grand_piano","harp","handpan","nylon_guitar","singing_bowls") else 2.0
+    depth=3.0 if name in ("felt_piano","grand_piano","steinway_b","harp","handpan","nylon_guitar","singing_bowls") else 2.0
     desired=np.clip(20*np.log10(np.maximum(peaks,1e-9)/threshold),0,depth)
     smooth=np.zeros_like(desired)
     for i,d in enumerate(desired):
