@@ -8,16 +8,26 @@ from scipy.signal import resample_poly
 
 SR=48000
 BANKS={"steinway_b":"NoSus","concert_harp":None,"flute":"susNV","cello":"susvib"}
+def bank_directory(root,bank):
+    direct=Path(root)/bank
+    nested=direct/bank
+    candidates=[p for p in (direct,nested) if (p/"manifest.json").is_file()]
+    if len(candidates)>1:raise RuntimeError("Ambiguous acoustic bank layout: "+bank)
+    if candidates:return candidates[0]
+    # Older Meta banks may have only a root sample map.
+    if direct.is_dir() and not nested.is_dir():return direct
+    raise RuntimeError("Missing acoustic bank manifest: "+bank)
+
 @lru_cache(maxsize=8)
 def index(root,bank):
     root=Path(root).resolve()
     if bank not in BANKS:raise ValueError("Unknown expansion bank")
-    d=json.loads((root/bank/"manifest.json").read_text())
+    d=json.loads((bank_directory(root,bank)/"manifest.json").read_text())
     if d["bank"]!=bank or d["license"]!="CC0-1.0":raise RuntimeError("Invalid expansion manifest")
     rows=d["samples"];seen=set()
     for r in rows:
         p=r["path"]
-        if Path(p).name!=p or p in seen or not (root/bank/p).is_file():raise RuntimeError("Missing or duplicate expansion recording")
+        if Path(p).name!=p or p in seen or not (bank_directory(root,bank)/p).is_file():raise RuntimeError("Missing or duplicate expansion recording")
         seen.add(p)
         if r["instrument"]!=bank or r["license"]!="CC0-1.0" or not r["pitch_verified"] or not r["technical_verified"]:raise RuntimeError("Unverified expansion recording")
         if BANKS[bank] and r["articulation"]!=BANKS[bank]:raise RuntimeError("Unexpected articulation")
@@ -54,7 +64,7 @@ def render(root,bank,notes,frames,rng):
         if not eligible:raise RuntimeError("No verified recording within three semitones: "+bank+" "+str(n.pitch))
         r=min(eligible,key=lambda r:(abs(r["midi"]-n.pitch),abs(dynamic(r)-n.velocity),r["id"]==last,r["id"]))
         last=r["id"]
-        x=read(str(root/bank/r["path"]),r["id"])
+        x=read(str(bank_directory(root,bank)/r["path"]),r["id"])
         ratio=2**((n.pitch-r["measured_midi"])/12)
         start=round(n.start*SR)
         if start>=frames:continue
