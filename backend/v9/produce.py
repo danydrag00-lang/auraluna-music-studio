@@ -291,6 +291,27 @@ for v in range(1,a.variations+1):
                         maximum_voices=max(maximum_voices,voices)
                         previous=boundary
                     review["musical_expression"]={"midi_note_count":len(events),"notes_per_second":len(events)/section_seconds,"velocity_p90_p10":velocity_spread,"maximum_simultaneous_notes":maximum_voices,"crowded_voicing_fraction":crowded/section_seconds,"scope":"Rendered MIDI events only; recorded phrases excluded"}
+                    if events:
+                        ordered_events=sorted(events,key=lambda n:(n.start,n.pitch))
+                        covered=0.;overlap=0.;cursor=0.;voices=0;longest_gap=0.
+                        for boundary,delta in boundaries:
+                            span=max(0.,boundary-cursor)
+                            if voices>0:covered+=span
+                            if voices>1:overlap+=span
+                            if voices==0:longest_gap=max(longest_gap,span)
+                            voices+=delta;cursor=boundary
+                        longest_gap=max(longest_gap,section_seconds-cursor)
+                        groups=[]
+                        for n in ordered_events:
+                            if not groups or n.start-groups[-1][0].start>.045:groups.append([])
+                            groups[-1].append(n)
+                        tops=[max(g,key=lambda n:n.pitch) for g in groups]
+                        intervals=np.diff([n.start for n in tops])
+                        steps=np.abs(np.diff([n.pitch for n in tops]))
+                        review["musical_flow"]={"note_coverage_fraction":covered/section_seconds,"polyphonic_duration_fraction":overlap/section_seconds,"longest_score_gap_seconds":longest_gap,"onset_interval_cv":float(np.std(intervals)/max(np.mean(intervals),1e-9)) if len(intervals)>1 else None,"upper_voice_stepwise_fraction":float(np.mean(steps<=2)) if len(steps) else None,"source_engine":a.engine,"human_performance_verified":False,"scope":"Score continuity and onset-group upper voice proxy; not proof of human composition"}
+                        if mood=="deep_sleep" and expected=={"steinway_b"}:
+                            if covered/section_seconds<.60:concerns.append("insufficient musical continuity")
+                            if overlap/section_seconds<.15:concerns.append("insufficient overlapping voices")
                     if mood=="deep_sleep" and events:
                         if crowded/section_seconds>.45:concerns.append("excessive simultaneous note overlap")
                         if velocity_spread>35:concerns.append("excessive note velocity variation")
