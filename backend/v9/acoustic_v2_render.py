@@ -6,6 +6,16 @@ import numpy as np
 import soundfile as sf
 SR=48000
 COUNTS={"meta_piano":352,"meta_nylon_guitar":348,"meta_steel_guitar":374}
+def bank_directory(root,bank):
+    direct=Path(root)/bank
+    nested=direct/bank
+    candidates=[p for p in (direct,nested) if (p/"manifest.json").is_file()]
+    if len(candidates)>1:raise RuntimeError("Ambiguous acoustic bank layout: "+bank)
+    if candidates:return candidates[0]
+    # Older Meta banks may have only a root sample map.
+    if direct.is_dir() and not nested.is_dir():return direct
+    raise RuntimeError("Missing acoustic bank manifest: "+bank)
+
 @lru_cache(maxsize=4)
 def index(bank,root):
     root=Path(root)
@@ -18,7 +28,7 @@ def index(bank,root):
         filename=r["file"];digest=r["sha256"]
         if filename in seen:raise RuntimeError("Duplicate acoustic sample: "+filename)
         seen.add(filename)
-        if not (root/bank/filename).is_file():raise RuntimeError("Missing acoustic sample: "+filename)
+        if not (bank_directory(root,bank)/filename).is_file():raise RuntimeError("Missing acoustic sample: "+filename)
         if len(digest)!=64 or any(c not in "0123456789abcdef" for c in digest):raise RuntimeError("Invalid acoustic checksum")
         pitch=r["midi_note"];layer=r["velocity_layer"];lo,hi=r["velocity_range"]
         if not isinstance(pitch,int) or not isinstance(layer,int) or not 1<=lo<=hi<=127:raise RuntimeError("Invalid acoustic pitch or velocity mapping")
@@ -65,7 +75,7 @@ def render(root,bank,notes,frames,rng,soft=True):
     for i,(n,r) in enumerate(events):
         start=round(n.start*SR)
         if start>=frames:continue
-        x=read(str(root/bank/r["file"]),r["sha256"])
+        x=read(str(bank_directory(root,bank)/r["file"]),r["sha256"])
         release=.8
         end=min(frames,start+len(x),round((n.end+release)*SR)) if bank=="meta_piano" else min(frames,start+len(x))
         if i in cutoffs:end=min(end,round((cutoffs[i]+.045)*SR))
