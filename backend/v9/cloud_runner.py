@@ -150,6 +150,13 @@ if nature_only:
     print("PERF nature-only: skipped Aria, model setup and FluidSynth",flush=True)
 else:
     subprocess.run([sys.executable,str(engine/"bootstrap.py")]+(["--acoustic-only"] if fast else []),check=True)
+# The premium dataset is separate from legacy assets. Use only exact bank maps.
+premium=[p.parent for p in inputs.rglob("instrument_sample_map.json") if p.is_file() and all((p.parent/n).is_dir() for n in ("meta_piano","meta_nylon_guitar","meta_steel_guitar"))]
+if len(premium)>1:raise RuntimeError("Multiple Acoustic V2 dataset roots")
+if premium:
+    os.environ["AURALUNA_ACOUSTIC_V2"]=str(premium[0])
+    print("Acoustic V2 mapped dataset found",flush=True)
+else:print("Acoustic V2 dataset not mounted",flush=True)
 if guitar:
     from guitar_bank import install as install_guitar
     install_guitar(root)
