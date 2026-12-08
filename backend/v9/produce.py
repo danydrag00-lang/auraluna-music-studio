@@ -62,7 +62,7 @@ def seed_for(*parts):return int(hashlib.sha256(":".join(map(str,(creative_seed,*
 if not job_id.isalnum():p.error("Job ID must be alphanumeric")
 job=ROOT/"jobs"/job_id; job.mkdir(parents=True,exist_ok=True)
 manifest=job/"job.json"
-config={"quality_revision":39,"mastering":a.mastering,"seed_variation":a.seed_variation,"seed":creative_seed,"aac_mode":a.aac_mode,"tuning":a.tuning,"nature_layers":a.nature_layers,"composition":a.composition,"engine":a.engine,"preset":a.preset,"seconds":a.seconds,"format":a.format,"variations":a.variations}
+config={"quality_revision":40,"mastering":a.mastering,"seed_variation":a.seed_variation,"seed":creative_seed,"aac_mode":a.aac_mode,"tuning":a.tuning,"nature_layers":a.nature_layers,"composition":a.composition,"engine":a.engine,"preset":a.preset,"seconds":a.seconds,"format":a.format,"variations":a.variations}
 if a.bpm is not None:config['bpm']=a.bpm
 ai_score=json.loads(os.environ['AURALUNA_AI_SCORE']) if 'AURALUNA_AI_SCORE' in os.environ else None
 if ai_score is not None:config['ai_score']=ai_score
@@ -95,6 +95,14 @@ def check_asset_licences():
     categories=["instruments/"+n for n in (instruments or "").split(",") if n]+["nature/"+n for n in layers]
     for category in categories:
         group,name=category.split("/")
+        if category=="instruments/nylon_guitar" and os.environ.get("AURALUNA_ACOUSTIC_V2"):
+            from acoustic_v2_render import index
+            bankroot=Path(os.environ["AURALUNA_ACOUSTIC_V2"])
+            index("meta_nylon_guitar",str(bankroot))
+            d=json.loads((bankroot/"meta_nylon_guitar"/"manifest.json").read_text())
+            if not free_record(d) or d.get("source_sha256")!="e7fa168b97a72ecc1257917f85cb524fe7c2e1f098dfdcaf8f5c0e29cabe768e":raise RuntimeError("Premium nylon licence or archive identity mismatch")
+            selected.append(d)
+            continue
         folder=ROOT/category
         candidates=[x for x in folder.rglob("*") if x.is_file() and x.suffix.lower() in (".wav",".sf2",".sfz",".flac",".ogg",".aif",".aiff")]
         if not candidates:raise RuntimeError("CC0 policy: missing audio assets for "+name)
