@@ -11,11 +11,21 @@ def index(bank,root):
     root=Path(root)
     data=json.loads((root/"instrument_sample_map.json").read_text())[bank]
     if data["license"]!="CC0-1.0" or len(data["samples"])!=COUNTS[bank]:raise RuntimeError("Invalid acoustic bank map")
-    result={}
+    result={};seen=set();identities=set()
     for r in data["samples"]:
         if Path(r["file"]).name!=r["file"]:raise RuntimeError("Invalid sample path")
         if r["file"]=="INSGuitarSteel_StringA_Vel03_G3_01.wav":raise RuntimeError("Quarantined sample in map")
-        result.setdefault(r["midi_note"],[]).append(r)
+        filename=r["file"];digest=r["sha256"]
+        if filename in seen:raise RuntimeError("Duplicate acoustic sample: "+filename)
+        seen.add(filename)
+        if not (root/bank/filename).is_file():raise RuntimeError("Missing acoustic sample: "+filename)
+        if len(digest)!=64 or any(c not in "0123456789abcdef" for c in digest):raise RuntimeError("Invalid acoustic checksum")
+        pitch=r["midi_note"];layer=r["velocity_layer"];lo,hi=r["velocity_range"]
+        if not isinstance(pitch,int) or not isinstance(layer,int) or not 1<=lo<=hi<=127:raise RuntimeError("Invalid acoustic pitch or velocity mapping")
+        identity=(pitch,layer,r["string"])
+        if identity in identities:raise RuntimeError("Duplicate acoustic articulation mapping: "+filename)
+        identities.add(identity)
+        result.setdefault(pitch,[]).append(r)
     lo,hi={"meta_piano":(21,108),"meta_nylon_guitar":(40,83),"meta_steel_guitar":(40,84)}[bank]
     if set(result)!=set(range(lo,hi+1)):raise RuntimeError("Incomplete pitch coverage")
     return result
@@ -23,7 +33,7 @@ def index(bank,root):
 def read(path,digest):
     if hashlib.sha256(Path(path).read_bytes()).hexdigest()!=digest:raise RuntimeError("Acoustic sample checksum mismatch")
     x,sr=sf.read(path,dtype="float32",always_2d=True)
-    if sr!=SR or x.shape[1] not in (1,2) or not np.isfinite(x).all():raise RuntimeError("Invalid acoustic recording")
+    if sr!=SR or x.shape[1] not in (1,2) or not len(x) or not np.isfinite(x).all() or float(np.max(np.abs(x)))<1e-6:raise RuntimeError("Invalid acoustic recording")
     return np.repeat(x,2,axis=1) if x.shape[1]==1 else x
 def render(root,bank,notes,frames,rng,soft=True):
     root=Path(root); mapping=index(bank,str(root))
