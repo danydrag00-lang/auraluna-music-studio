@@ -6,6 +6,7 @@ on:
       - 'backend/v9/stage_orchestra_expansion.py'
       - '.github/workflows/acoustic-expansion.yml'
       - 'backend/v9/pitch_woodwinds.py'
+      - 'backend/v9/pitch_expansion.py'
   workflow_dispatch:
 permissions:
   contents: read
@@ -23,6 +24,8 @@ jobs:
       - run: python backend/v9/pitch_woodwinds.py staged
       - run: python backend/v9/stage_orchestra_expansion.py staged-vsco 440300901dfe9275fd84e0b7763af1f8443ae62e --collection vsco-expansion
       - run: python backend/v9/stage_orchestra_expansion.py staged-vcsl c1ea7bcc3c7309650ab0da9d15c9cd1fbc4a4c7e --collection vcsl-expansion
+      - run: python backend/v9/pitch_expansion.py staged-vsco
+      - run: python backend/v9/pitch_expansion.py staged-vcsl
       - uses: actions/upload-artifact@v4
         with:
           name: acoustic-review-pack
