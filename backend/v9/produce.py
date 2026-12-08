@@ -28,6 +28,8 @@ PRESETS={
  "forest_relaxation":(None,None,"forest"),
  "river_relaxation":(None,None,"river"),
 }
+# Original engineering defaults, not measured competitor audio statistics.
+STYLE_PROFILES={"yoga_zen":[58,-23,-6,8,14],"happy_bansuri":[82,-20,-3,3,8],"morning_flute":[72,-21,-4,5,10],"garden_flute":[62,-22,-5,7,12],"moonlit_flute":[50,-25,-7,9,16],"indian_meditation":[48,-24,-7,10,16],"luxury_spa":[60,-21,-5,8,12],"deep_sleep":[50,-26,-8,10,18],"meditation":[54,-24,-7,9,15],"study_focus":[72,-23,-6,6,10],"emotional_relaxation":[62,-22,-5,7,14],"peaceful_piano":[55,-24,-7,8,14],"rain_sleep":[None,-27,-9,12,18],"ocean_sleep":[None,-27,-9,12,18],"forest_relaxation":[None,-24,-7,8,12],"river_relaxation":[None,-24,-7,8,12]}
 p=argparse.ArgumentParser()
 p.add_argument("--preset",choices=PRESETS,default="luxury_spa")
 p.add_argument("--tuning",choices=["standard","a432","c528"],default="standard")
@@ -62,7 +64,7 @@ def seed_for(*parts):return int(hashlib.sha256(":".join(map(str,(creative_seed,*
 if not job_id.isalnum():p.error("Job ID must be alphanumeric")
 job=ROOT/"jobs"/job_id; job.mkdir(parents=True,exist_ok=True)
 manifest=job/"job.json"
-config={"quality_revision":42,"mastering":a.mastering,"seed_variation":a.seed_variation,"seed":creative_seed,"aac_mode":a.aac_mode,"tuning":a.tuning,"nature_layers":a.nature_layers,"composition":a.composition,"engine":a.engine,"preset":a.preset,"seconds":a.seconds,"format":a.format,"variations":a.variations}
+config={"quality_revision":43,"mastering":a.mastering,"seed_variation":a.seed_variation,"seed":creative_seed,"aac_mode":a.aac_mode,"tuning":a.tuning,"nature_layers":a.nature_layers,"composition":a.composition,"engine":a.engine,"preset":a.preset,"seconds":a.seconds,"format":a.format,"variations":a.variations}
 if a.bpm is not None:config['bpm']=a.bpm
 ai_score=json.loads(os.environ['AURALUNA_AI_SCORE']) if 'AURALUNA_AI_SCORE' in os.environ else None
 if ai_score is not None:config['ai_score']=ai_score
@@ -215,6 +217,7 @@ for v in range(1,a.variations+1):
             if ai_score is not None:env["AURALUNA_TONIC"]=str(ai_score["tonic"])
             env.pop("AURALUNA_BPM",None)
             if a.bpm is not None:env["AURALUNA_BPM"]=str(a.bpm)
+            elif a.engine in ("fast","studio") and STYLE_PROFILES[a.preset][0] is not None:env["AURALUNA_BPM"]=str(STYLE_PROFILES[a.preset][0])
             if editable and count==1:env["AURALUNA_STEMS"]="1"
             env.pop("AURALUNA_QUALITY_REVISION",None)
             for attempt in range(3):
@@ -333,9 +336,10 @@ for v in range(1,a.variations+1):
     total=a.seconds*SR
     pos=0
     intermediate=folder/"master.part.flac"
-    normalize_master=a.mastering in ("sleep","spa","youtube") or mood in ("deep_sleep","luxury_spa","meditation") or ai_score is not None
+    normalize_master=True
     target_lufs={"sleep":-26.0,"spa":-18.0,"original":-18.0,"youtube":-16.0}[a.mastering]
     true_peak_limit=-8.0 if a.mastering=="sleep" else (-2.0 if ai_score is not None else -1.0)
+    if a.mastering=="original":target_lufs,true_peak_limit=STYLE_PROFILES[a.preset][1:3]
     pre_peak=true_peak_limit-1.0
     temp=folder/("music.part."+a.format)
     # Stream straight to final encoder instead of retaining a full extra master.
@@ -354,6 +358,7 @@ for v in range(1,a.variations+1):
             except BaseException:
                 proc.kill();proc.wait();raise
     master_gain,peak_ceiling,fade_in,fade_out={"original":(0,-8,6,8),"sleep":(-3,-10,3,12),"spa":(0,-8,8,12),"youtube":(3,-4,6,8)}[a.mastering]
+    if a.mastering=="original":fade_in,fade_out=STYLE_PROFILES[a.preset][3:5]
     stats={"sum_squares":0.0,"samples":0,"peak":0.0,"limited_samples":0}
     if normalize_master and shutil.disk_usage(folder).free<total*6+128*1024**2:raise RuntimeError("Insufficient space for lossless normalization master; choose Original mastering or a shorter duration")
     # Adaptive subtractive EQ: gentle band attenuation only when excessive energy
@@ -502,7 +507,7 @@ for v in range(1,a.variations+1):
                 if attempt==2:raise RuntimeError("Encoded audio exceeds true-peak ceiling after retries")
                 if tp>true_peak_limit:gain-=tp-true_peak_limit+.5
             dynamics.append({"profile":profile_index,"decoded_lufs":out_lufs,"decoded_range_lu":out_range,"decoded_true_peak_dbtp":tp,"encoding_attempts":attempt+1})
-            if a.mastering!="sleep" or a.seconds<30 or (out_range<=8 and -27<=out_lufs<=-20):
+            if a.mastering!="sleep" or a.seconds<30 or (out_range<=8 and -30<=out_lufs<=-24):
                 accepted=True
                 break
             print(f"Sleep mastering revision {profile_index+1}: decoded LRA {out_range:.1f} LU; revising dynamics",flush=True)
