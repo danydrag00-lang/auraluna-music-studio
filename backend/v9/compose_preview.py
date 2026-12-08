@@ -105,6 +105,32 @@ if a.engine=="studio":
         t=max(0.,float(t));end=min(float(a.seconds),t+float(d))
         if end>t:track.notes.append(pretty_midi.Note(int(np.clip(v,28,65)),int(p),t,end))
     def pc(d):return (key+scale[d%7])%12
+    if sleep:
+        # Sparse, original sleep phrases; keep the requested tempo and scale.
+        track.name="Deep Sleep Sparse Piano"
+        last=key+12
+        for i in range(bars):
+            t=float(edges[i]);length=float(edges[i+1]-t)
+            if length<.08:continue
+            degree=int(progression[(i//2+(section//2 if thematic else 0))%len(progression)])
+            if i==0 or i==bars-1:degree=0
+            arc=math.sin(math.pi*(i%4+.5)/4)
+            bass=min((p for p in range(48,61) if p%12==pc(degree)),key=lambda p:abs(p-53))
+            motion=int(motif[i%len(motif)])
+            target=degree if i%4==3 or i==bars-1 else min([degree,degree+2,degree+4],key=lambda d:min((d-motion)%7,(motion-d)%7))
+            pitch=min((p for p in range(60,73) if p%12==pc(target)),key=lambda p:abs(p-last)+.25*abs(p-65))
+            last=pitch
+            if i%4!=2 or i==bars-1:
+                note(pitch,t+length*.12,length*.70,34+2*arc)
+            if i%2==0 or i==bars-1:
+                note(bass,t+length*.37,length*.58,28+2*arc)
+            if i%4==1 and not revision:
+                support=min((p for p in range(55,65) if p%12==pc(degree+4)),key=lambda p:abs(p-60))
+                if support!=pitch:note(support,t+length*.60,length*.34,29)
+        midi.instruments.append(track)
+        midi.write(str(out/"arrangement.mid"))
+        print("DEEP SLEEP SPARSE MIDI READY:",out/"arrangement.mid",flush=True)
+        raise SystemExit(0)
     if a.mood=="luxury_spa":
         # Signature spa score: a lyrical foreground, broken-chord support,
         # four-bar question/answer phrasing and deliberate breathing space.
