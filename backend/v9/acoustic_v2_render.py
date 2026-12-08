@@ -28,24 +28,37 @@ def read(path,digest):
 def render(root,bank,notes,frames,rng,soft=True):
     root=Path(root); mapping=index(bank,str(root))
     output=np.zeros((frames,2),np.float32)
-    events=[];last_string=None
+    events=[];last_string=None;last_pitch=None;last_file=None
+    occupied={}
     for n in sorted(notes,key=lambda n:n.start):
         options=mapping.get(n.pitch)
         if not options:raise RuntimeError("No exact acoustic pitch: "+str(n.pitch))
         layer=1 if soft and bank=="meta_nylon_guitar" else next((r["velocity_layer"] for r in options if r["velocity_range"][0]<=n.velocity<=r["velocity_range"][1]),1)
-        options=sorted(options,key=lambda r:(abs(r["velocity_layer"]-layer),r["string"]!=last_string,r["file"]))
-        record=options[0];last_string=record["string"]
+        # Prefer available strings, retain timbral continuity, and alternate
+        # equivalent recordings on repeated notes when physically possible.
+        def cost(r):
+            string=r["string"]
+            busy=max(0.,occupied.get(string,0.)-n.start) if string else 0.
+            repeated=int(n.pitch==last_pitch and r["file"]==last_file)
+            return (abs(r["velocity_layer"]-layer),busy>.05,repeated,busy,string!=last_string,r["file"])
+        record=min(options,key=cost)
+        last_string=record["string"];last_pitch=n.pitch;last_file=record["file"]
+        if last_string:occupied[last_string]=n.end
         events.append((n,record))
+    # Precompute next string onset in linear time, even for long scores.
+    next_onset={};cutoffs={}
+    for i in range(len(events)-1,-1,-1):
+        n,r=events[i];string=r["string"]
+        if string:
+            if string in next_onset:cutoffs[i]=next_onset[string]
+            next_onset[string]=n.start
     for i,(n,r) in enumerate(events):
         start=round(n.start*SR)
         if start>=frames:continue
         x=read(str(root/bank/r["file"]),r["sha256"])
         release=.8
         end=min(frames,start+len(x),round((n.end+release)*SR)) if bank=="meta_piano" else min(frames,start+len(x))
-        if r["string"]:
-            for nxt,rr in events[i+1:]:
-                if rr["string"]==r["string"]:
-                    end=min(end,round((nxt.start+.045)*SR));break
+        if i in cutoffs:end=min(end,round((cutoffs[i]+.045)*SR))
         length=end-start
         if length<=0:continue
         y=x[:length].copy()
