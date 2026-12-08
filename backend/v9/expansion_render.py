@@ -47,6 +47,47 @@ def read(path,digest):
     if np.max(np.abs(x))<1e-5:raise RuntimeError("Silent expansion audio")
     return x
 
+@lru_cache(maxsize=16)
+def piano_prepared(path,digest):
+    # Work on a copy of verified audio; never modify the source library.
+    from scipy.signal import butter,sosfilt,stft,istft
+    x=read(path,digest).copy()
+    x=sosfilt(butter(2,22,fs=SR,btype="highpass",output="sos"),x,axis=0).astype(np.float32)
+    # Learn noise only from a low-level, stationary terminal region.
+    # A tonal or changing tail is not a valid noise reference.
+    if len(x)>=SR:
+        tail=x[-SR//4:]
+        rms=np.sqrt(np.mean(tail.astype(np.float64)**2))
+        peak=float(np.max(np.abs(x)))
+        blocks=np.array_split(tail,5)
+        levels=np.array([np.sqrt(np.mean(b.astype(np.float64)**2)) for b in blocks])
+        if 1e-7<rms<peak*.002 and levels.max()<2*max(levels.min(),1e-9):
+            n=1024
+            _,_,z=stft(x,fs=SR,nperseg=n,noverlap=768,axis=0)
+            _,_,nz=stft(tail,fs=SR,nperseg=n,noverlap=768,axis=0)
+            # scipy returns (frequency, channel, time).
+            noise=np.median(np.abs(nz)**2,axis=-1,keepdims=True)
+            flatness=np.exp(np.mean(np.log(noise+1e-20),axis=0))/np.mean(noise+1e-20,axis=0)
+            if np.all(flatness>.12):
+                power=np.abs(z)**2
+                gain=np.sqrt(np.clip(1-noise/(power+1e-20),.50,1.))
+                # Shared stereo gain avoids moving the stereo image.
+                gain=np.mean(gain,axis=1,keepdims=True)
+                _,clean=istft(z*gain,fs=SR,nperseg=n,noverlap=768,time_axis=-1,freq_axis=0)
+                clean=clean.T[:len(x)]
+                if clean.shape==x.shape and np.isfinite(clean).all():x=clean.astype(np.float32)
+    return x
+
+@lru_cache(maxsize=24)
+def piano_pitch(path,digest,pitch,measured):
+    from fractions import Fraction
+    x=piano_prepared(path,digest)
+    ratio=2**((pitch-measured)/12)
+    # Avoid unnecessary filtering for negligible tuning correction.
+    if abs(pitch-measured)<.01:return x
+    f=Fraction(1/ratio).limit_denominator(1000)
+    return resample_poly(x,f.numerator,f.denominator,axis=0).astype(np.float32)
+
 def dynamic(r):
     d=r["dynamic_label"]
     if d.startswith("mf"):return 65
@@ -58,24 +99,43 @@ def render(root,bank,notes,frames,rng):
     root=Path(root);rows=index(str(root),bank)
     out=np.zeros((frames,2),np.float32)
     last=None
-    for n in sorted(notes,key=lambda n:n.start):
+    ordered=sorted(notes,key=lambda n:n.start)
+    next_same={};reattacks={}
+    if bank=="steinway_b":
+        for i in range(len(ordered)-1,-1,-1):
+            n=ordered[i]
+            if n.pitch in next_same:reattacks[i]=next_same[n.pitch]
+            next_same[n.pitch]=n.start
+    for i,n in enumerate(ordered):
         if not 0<=n.start<n.end or not 1<=n.velocity<=127:raise ValueError("Invalid note")
         eligible=[r for r in rows if abs(r["midi"]-n.pitch)<=3]
         if not eligible:raise RuntimeError("No verified recording within three semitones: "+bank+" "+str(n.pitch))
         r=min(eligible,key=lambda r:(abs(r["midi"]-n.pitch),abs(dynamic(r)-n.velocity),r["id"]==last,r["id"]))
         last=r["id"]
-        x=read(str(bank_directory(root,bank)/r["path"]),r["id"])
-        ratio=2**((n.pitch-r["measured_midi"])/12)
+        path=str(bank_directory(root,bank)/r["path"])
         start=round(n.start*SR)
         if start>=frames:continue
         sustained=bank in ("flute","cello")
         release=.65 if sustained else .8
-        length=min(frames-start,int((len(x)-1)/ratio),round((n.end-n.start+release)*SR))
-        if length<=0:continue
-        # Bandlimited rational resampling instead of linear interpolation.
-        from fractions import Fraction
-        f=Fraction(1/ratio).limit_denominator(1000)
-        y=resample_poly(x,f.numerator,f.denominator,axis=0)[:length].copy()
+        if bank=="steinway_b":
+            x=piano_pitch(path,r["id"],n.pitch,r["measured_midi"])
+            # Preserve the recorded decay, with a register-dependent release.
+            # Shorten same-key tails at a reattack rather than stacking voices.
+            release=1.15 if n.pitch<60 else .9
+            end=min(frames,start+len(x),round((n.end+release)*SR))
+            if i in reattacks:end=min(end,round((reattacks[i]+.06)*SR))
+            length=end-start
+            if length<=0:continue
+            y=x[:length].copy()
+            release=min(release,max(.06,(end/SR)-n.end))
+        else:
+            x=read(path,r["id"])
+            ratio=2**((n.pitch-r["measured_midi"])/12)
+            length=min(frames-start,int((len(x)-1)/ratio),round((n.end-n.start+release)*SR))
+            if length<=0:continue
+            from fractions import Fraction
+            f=Fraction(1/ratio).limit_denominator(1000)
+            y=resample_poly(x,f.numerator,f.denominator,axis=0)[:length].copy()
         length=len(y)
         a=min(length//2,int((.09 if sustained else .008)*SR))
         b=min(length//2,int(release*SR))
