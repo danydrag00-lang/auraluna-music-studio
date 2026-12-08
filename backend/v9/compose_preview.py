@@ -108,30 +108,41 @@ if a.engine=="studio":
         if end>t:track.notes.append(pretty_midi.Note(int(np.clip(v,28,65)),int(p),t,end))
     def pc(d):return (key+scale[d%7])%12
     if sleep:
-        # Sparse, original sleep phrases; keep the requested tempo and scale.
-        track.name="Deep Sleep Sparse Piano"
-        last=key+12
+        # Original legato two-hand score. Quietness is achieved by touch and
+        # mastering, not by removing the accompaniment.
+        track.name="Deep Sleep Flowing Piano"
+        last=key+19
+        inner_last=key+7
         for i in range(bars):
             t=float(edges[i]);length=float(edges[i+1]-t)
             if length<.08:continue
             degree=int(progression[(i//2+(section//2 if thematic else 0))%len(progression)])
-            if i==0 or i==bars-1:degree=0
-            arc=math.sin(math.pi*(i%4+.5)/4)
-            bass=min((p for p in range(48,61) if p%12==pc(degree)),key=lambda p:abs(p-53))
-            motion=int(motif[i%len(motif)])
-            target=degree if i%4==3 or i==bars-1 else min([degree,degree+2,degree+4],key=lambda d:min((d-motion)%7,(motion-d)%7))
-            pitch=min((p for p in range(60,73) if p%12==pc(target)),key=lambda p:abs(p-last)+.25*abs(p-65))
-            last=pitch
-            if i%4!=2 or i==bars-1:
-                note(pitch,t+length*.12,length*.70,34+2*arc)
-            if i%2==0 or i==bars-1:
-                note(bass,t+length*.37,length*.58,28+2*arc)
-            if i%4==1 and not revision:
-                support=min((p for p in range(55,67) if p%12==pc(degree+4)),key=lambda p:abs(p-60))
-                if support!=pitch:note(support,t+length*.60,length*.34,29)
+            if i==0 and section==0 or i==bars-1 and section==sections-1:degree=0
+            phase=i%4
+            arc=math.sin(math.pi*(phase+.5)/4)
+            chord=[degree,degree+2,degree+4]
+            bass=min((p for p in range(46,60) if p%12==pc(degree)),key=lambda p:abs(p-51))
+            # Soft left-hand broken chord, with sustained notes underneath melody.
+            note(bass,t+length*.04,length*.84,28+2*arc)
+            for j,d in enumerate([degree+4,degree+2]):
+                inner=min((p for p in range(53,65) if p%12==pc(d)),key=lambda p:abs(p-inner_last)+.3*abs(p-59))
+                inner_last=inner
+                slot=(.26,.62)[j]
+                note(inner,t+length*slot,length*(.69 if j==0 else .45),28+1.5*arc)
+            # Four-bar question and answer: melody overlaps soft accompaniment.
+            slots=(.12,.50,.78) if phase==1 and not revision else (.12,.58) if phase!=3 else (.14,)
+            for j,slot in enumerate(slots):
+                motion=int(motif[(i*2+j)%len(motif)])
+                target=degree if phase==3 or (i==bars-1 and section==sections-1) else min(chord,key=lambda d:min((d-motion)%7,(motion-d)%7))
+                candidates=[p for p in range(62,77) if p%12==pc(target)]
+                pitch=min(candidates,key=lambda p:abs(p-last)+.25*abs(p-67)+(1.5 if p==last and j else 0))
+                last=pitch
+                following=slots[j+1] if j+1<len(slots) else 1.04
+                duration=length*max(.12,following-slot+.025)
+                note(pitch,t+length*slot,duration,35+3*arc+rng.uniform(-1,1))
         midi.instruments.append(track)
         midi.write(str(out/"arrangement.mid"))
-        print("DEEP SLEEP SPARSE MIDI READY:",out/"arrangement.mid",flush=True)
+        print("DEEP SLEEP FLOWING MIDI READY:",out/"arrangement.mid",flush=True)
         raise SystemExit(0)
     if a.mood=="luxury_spa" or style=="peaceful_piano":
         # Signature spa score: a lyrical foreground, broken-chord support,
