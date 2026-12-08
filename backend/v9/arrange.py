@@ -24,7 +24,7 @@ if not isinstance(gains,dict) or any(not isinstance(v,(int,float)) or not math.i
 root=Path(a.root)
 assert 15<=a.seconds<=300
 names=a.instruments.split(",")
-assert names and len(set(names))==len(names) and set(names)<=set(["felt_piano","grand_piano","flute","cello","harp","handpan","bansuri","singing_bowls","clarinet","oboe","bassoon","nylon_guitar","upright_piano","steel_guitar"])
+assert names and len(set(names))==len(names) and set(names)<=set(["felt_piano","grand_piano","flute","cello","harp","handpan","bansuri","singing_bowls","clarinet","oboe","bassoon","nylon_guitar","upright_piano","steel_guitar","steinway_b","concert_harp","orchestral_flute","cello_section"])
 src=Path(a.midi) if a.midi else max((root/"productions").rglob("arrangement.mid"),key=lambda p:p.stat().st_mtime)
 out=src.parent/"ensemble"
 out.mkdir(exist_ok=True)
@@ -35,7 +35,8 @@ if not notes or max(n.end for n in notes)<a.seconds*.8: raise RuntimeError("Sour
 frames=a.seconds*SR
 def note(p,s,e,v):
     return pm.Note(int(v),int(p),float(s),float(min(e,a.seconds)))
-parts={n:[] for n in names}
+roles={"steinway_b":"grand_piano","concert_harp":"harp","orchestral_flute":"flute","cello_section":"cello"}
+parts={n:[] for n in dict.fromkeys(roles.get(n,n) for n in names)}
 for name in ("felt_piano","grand_piano","upright_piano"):
     if name in parts: parts[name]=[note(n.pitch,n.start,n.end,n.velocity) for n in notes]
 if os.environ.get("AURALUNA_REGENERATE")=="1":
@@ -115,10 +116,11 @@ if a.mood=="deep_sleep" and os.environ.get("AURALUNA_REGENERATE")!="1":
             for n in parts[name]:
                 n.end=min(n.end,n.start+2.8)
 
+parts={n:[note(v.pitch,v.start,v.end,v.velocity) for v in parts[roles.get(n,n)]] for n in names}
 # Introduce voices gradually on the opening section only. Do not restart
 # the intro on every section or alter a regenerated individual stem.
 intro_enabled=a.mood in ("deep_sleep","luxury_spa","meditation") and int(os.environ.get("AURALUNA_SECTION","0"))==0 and os.environ.get("AURALUNA_REGENERATE")!="1"
-lead=next((n for n in ("felt_piano","grand_piano","upright_piano","harp","nylon_guitar","steel_guitar","flute","bansuri","clarinet","oboe","cello","bassoon","handpan","singing_bowls") if n in names),names[0])
+lead=next((n for n in ("felt_piano","grand_piano","upright_piano","steinway_b","harp","concert_harp","nylon_guitar","steel_guitar","flute","orchestral_flute","bansuri","clarinet","oboe","cello","cello_section","bassoon","handpan","singing_bowls") if n in names),names[0])
 intro_delays={}
 if intro_enabled:
     span=min(18.,a.seconds*.4)
@@ -245,10 +247,10 @@ def balance(x,db,cap=8):
     if not np.isfinite(rms) or rms<1e-8:raise RuntimeError("Silent or invalid track")
     return x*min(cap,10**(db/20)/rms)
 mix=np.zeros((frames,2),np.float32)
-levels={"felt_piano":-30,"grand_piano":-30,"flute":-36,"cello":-38,"harp":-37,"handpan":-31,"bansuri":-31,"singing_bowls":-39,"clarinet":-37,"oboe":-39,"bassoon":-38,"nylon_guitar":-32,"upright_piano":-30,"steel_guitar":-34}
+levels={"felt_piano":-30,"grand_piano":-30,"flute":-36,"cello":-38,"harp":-37,"handpan":-31,"bansuri":-31,"singing_bowls":-39,"clarinet":-37,"oboe":-39,"bassoon":-38,"nylon_guitar":-32,"upright_piano":-30,"steel_guitar":-34,"steinway_b":-30,"concert_harp":-37,"orchestral_flute":-36,"cello_section":-38}
 report={}
 # Subtle gain-only placement keeps stereo recordings intact and avoids phase widening.
-positions={"felt_piano":0,"grand_piano":0,"flute":.17,"cello":-.16,"harp":.12,"handpan":-.08,"bansuri":.10,"singing_bowls":-.07,"clarinet":.13,"oboe":-.12,"bassoon":-.09,"nylon_guitar":-.08,"upright_piano":0,"steel_guitar":.08}
+positions={"felt_piano":0,"grand_piano":0,"flute":.17,"cello":-.16,"harp":.12,"handpan":-.08,"bansuri":.10,"singing_bowls":-.07,"clarinet":.13,"oboe":-.12,"bassoon":-.09,"nylon_guitar":-.08,"upright_piano":0,"steel_guitar":.08,"steinway_b":0,"concert_harp":.12,"orchestral_flute":.17,"cello_section":-.16}
 def place(x,name):
     pan=positions[name]
     x[:,0]*=math.sqrt(1-pan);x[:,1]*=math.sqrt(1+pan)
@@ -386,6 +388,9 @@ for name,ns in parts.items():
     if name in ("clarinet","oboe","bassoon"):
         from woodwind_bank import render
         x=render(root,name,ns,frames,rng)
+    elif name in ("steinway_b","concert_harp","orchestral_flute","cello_section"):
+        from expansion_render import render
+        x=render(os.environ["AURALUNA_EXPANSION"],{"steinway_b":"steinway_b","concert_harp":"concert_harp","orchestral_flute":"flute","cello_section":"cello"}[name],ns,frames,rng)
     elif name in ("nylon_guitar","upright_piano","steel_guitar"):
         if not os.environ.get("AURALUNA_ACOUSTIC_V2"):raise RuntimeError("Premium acoustic dataset required")
         from acoustic_v2_render import render
@@ -429,7 +434,7 @@ if not a.section:
 arr=pm.PrettyMIDI()
 for name,ns in parts.items():
     if not ns:continue
-    i=pm.Instrument({"felt_piano":0,"grand_piano":0,"harp":46,"cello":42,"flute":73,"handpan":114,"clarinet":71,"oboe":68,"bassoon":70,"nylon_guitar":24,"upright_piano":0,"steel_guitar":25}[name],name=name);i.notes=ns;arr.instruments.append(i)
+    i=pm.Instrument({"felt_piano":0,"grand_piano":0,"harp":46,"cello":42,"flute":73,"handpan":114,"clarinet":71,"oboe":68,"bassoon":70,"nylon_guitar":24,"upright_piano":0,"steel_guitar":25,"steinway_b":0,"concert_harp":46,"orchestral_flute":73,"cello_section":42}[name],name=name);i.notes=ns;arr.instruments.append(i)
 arr.write(str(out/"ensemble.mid"))
 licences=[]
 for p in (root/"licenses").glob("*.json"):
