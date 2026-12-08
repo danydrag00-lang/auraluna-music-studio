@@ -118,7 +118,7 @@ if a.mood=="deep_sleep" and os.environ.get("AURALUNA_REGENERATE")!="1":
 
 parts={n:[note(v.pitch,v.start,v.end,v.velocity) for v in parts[roles.get(n,n)]] for n in names}
 # Shared phrase timing and melody/accompaniment balance, not random per-note jitter.
-if a.mood in ("luxury_spa","deep_sleep","meditation") and "steinway_b" in parts and os.environ.get("AURALUNA_REGENERATE")!="1":
+if a.mood in ("luxury_spa","deep_sleep","meditation") and "steinway_b" in parts and os.environ.get("AURALUNA_REGENERATE")!="1" and os.environ.get("AURALUNA_TRAINED_PERFORMANCE")!="1":
     ns=sorted(parts["steinway_b"],key=lambda n:(n.start,n.pitch))
     groups=[]
     for n in ns:
