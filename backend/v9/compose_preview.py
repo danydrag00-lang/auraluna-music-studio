@@ -31,7 +31,7 @@ if len(sys.argv)>1 and sys.argv[1]=="--serve-aria":
                         variations=1,prompt_duration=15,backend="torch_cuda",
                         length=2048,checkpoint_path=checkpoint,
                         prompt_midi_path=request["seed"],save_dir=str(output),
-                        temp=.98,min_p=.035,top_p=None,end=False,compile=False))
+                        temp=float(request.get("temperature",.98)),min_p=.035,top_p=None,end=False,compile=False))
                     response={"ok":True}
                 except Exception as exc:
                     traceback.print_exc()
@@ -346,7 +346,7 @@ if service:
                 time.sleep(.5)
         conn.settimeout(1800)
         with conn.makefile("rwb") as stream:
-            stream.write((json.dumps({"seed":str(out/"seed.mid"),"output":str(out)})+"\n").encode())
+            stream.write((json.dumps({"seed":str(out/"seed.mid"),"output":str(out),"temperature":.82 if a.mood=="deep_sleep" else .92})+"\n").encode())
             stream.flush()
             reply=json.loads(stream.readline(65536))
             if not reply.get("ok"):raise RuntimeError("Aria service: "+reply.get("error","unknown error"))
@@ -361,11 +361,14 @@ midi=pretty_midi.PrettyMIDI()
 piano=pretty_midi.Instrument(0)
 for inst in generated.instruments:
     if inst.is_drum: continue
+    for cc in inst.control_changes:
+        if cc.number==64 and cc.time*speed<a.seconds:
+            piano.control_changes.append(pretty_midi.ControlChange(64,cc.value,cc.time*speed))
     for n in inst.notes:
         start=n.start*speed
         end=min(n.end*speed,a.seconds)
         if start<end:
-            piano.notes.append(pretty_midi.Note(max(1,min(75,round(n.velocity*.7))),n.pitch,start,end))
+            piano.notes.append(pretty_midi.Note(max(16,min(65 if a.mood=="deep_sleep" else 80,round(n.velocity*(.65 if a.mood=="deep_sleep" else .8)))),n.pitch,start,end))
 if len(piano.notes)<8 or max(n.end for n in piano.notes)<a.seconds*.8:
     raise RuntimeError("Generated phrase too short; retry with a new seed")
 midi.instruments.append(piano)
