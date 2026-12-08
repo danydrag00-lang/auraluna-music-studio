@@ -498,16 +498,27 @@ for v in range(1,a.variations+1):
         accepted=False
         for profile_index,profile in enumerate(profiles):
             adjusted_lufs,adjusted_peak,_=measure_audio(intermediate,profile) if profile else (source_lufs,source_peak,source_range)
-            gain=min(12.0,target_lufs-adjusted_lufs,pre_peak-adjusted_peak)
+            # A fixed peak-only gain can leave sparse piano far below target.
+            # Allow bounded transient control, with a profile-specific limiter.
+            limiter_ceiling=10**(pre_peak/20)
+            gain_ceiling=min(12.0,pre_peak-adjusted_peak+(4.0 if a.mastering=="sleep" else 0.0))
+            gain=min(gain_ceiling,target_lufs-adjusted_lufs)
             for attempt in range(3):
-                filters=(profile+"," if profile else "")+f"volume={gain:.6f}dB,aresample=192000,alimiter=limit=0.794328:attack=5:release=100:level=false:latency=true,aresample=48000"
+                filters=(profile+"," if profile else "")+f"volume={gain:.6f}dB,aresample=192000,alimiter=limit={limiter_ceiling:.8f}:attack=5:release=180:level=false:latency=true,aresample=48000"
                 if opening_correction_db:
                     hold=min(5.,a.seconds*.2);tail=min(12.,a.seconds*.45)
                     filters+=f",volume='pow(10,-{opening_correction_db:.3f}*max(0,min(1,({tail:.3f}-t)/{max(.1,tail-hold):.3f}))/20)':eval=frame"
                 run(["ffmpeg","-y","-loglevel","error","-i",str(intermediate),"-af",filters,*codec,str(temp)],folder/"export.log")
                 out_lufs,tp,out_range=measure_audio(temp)
                 opening=opening_review(temp) if calm_opening else None
-                if tp<=true_peak_limit and (opening is None or opening["status"]=="passed"):break
+                print(f"Master check {profile_index+1}.{attempt+1}: {out_lufs:.1f} LUFS, {tp:.1f} dBTP, LRA {out_range:.1f} LU, gain {gain:.2f} dB",flush=True)
+                if tp<=true_peak_limit and (opening is None or opening["status"]=="passed"):
+                    if a.mastering=="sleep" and not -30<=out_lufs<=-24 and attempt<2:
+                        corrected=min(gain_ceiling,gain+max(-4.,min(4.,target_lufs-out_lufs)))
+                        if abs(corrected-gain)>.1:
+                            gain=corrected
+                            continue
+                    break
                 if opening and opening["status"]!="passed" and attempt<2:
                     opening_correction_db=min(18.,opening_correction_db+max(3.,opening["opening_peak_dbfs"]+13.))
                 if tp<=true_peak_limit and attempt==2:break
@@ -517,7 +528,7 @@ for v in range(1,a.variations+1):
             if a.mastering!="sleep" or a.seconds<30 or (out_range<=8 and -30<=out_lufs<=-24):
                 accepted=True
                 break
-            print(f"Sleep mastering revision {profile_index+1}: decoded LRA {out_range:.1f} LU; revising dynamics",flush=True)
+            print(f"Sleep mastering revision {profile_index+1}: decoded {out_lufs:.1f} LUFS, {tp:.1f} dBTP, LRA {out_range:.1f} LU; revising dynamics",flush=True)
         normalization={"target_lufs":target_lufs,"input_lufs":source_lufs,"input_true_peak_dbtp":source_peak,"input_range_lu":source_range,"applied_gain_db":gain,"pre_encode_true_peak_budget_dbtp":pre_peak,"peak_constrained":gain<(target_lufs-adjusted_lufs)-0.05,"verified_true_peak_dbtp":tp,"limiter_oversampling":4,"encoding_attempts":sum(x["encoding_attempts"] for x in dynamics),"dynamics_revisions":dynamics,"dynamics_gate_passed":accepted}
         intermediate.unlink()
     # Verify the encoded audio by decoding it in bounded blocks; never load an hour into RAM.
@@ -672,7 +683,7 @@ for v in range(1,a.variations+1):
     if mood and len(quality["render_review"])!=count:failures.append("missing section review")
     if stats["limited_samples"]>stats["samples"]*.01:failures.append("frequent peak limiting")
     if a.mastering=="sleep" and loud["status"]=="measured":
-        if not -30<=loud["integrated_lufs"]<=-24:failures.append("sleep loudness outside delivery tolerance")
+        if not -30<=loud["integrated_lufs"]<=-24:failures.append(f"sleep loudness outside delivery tolerance: {loud['integrated_lufs']:.1f} LUFS (expected -30 to -24)")
         if loud.get("range_lu") is None:failures.append("loudness range unavailable")
         elif a.seconds>=30 and loud["range_lu"]>14:failures.append("excessive sleep loudness range")
         elif a.seconds>=30 and loud["range_lu"]>8:quality["warnings"].append("Sleep loudness range exceeds preferred 8 LU target after bounded mastering revisions")
