@@ -2,7 +2,8 @@ const ORIGIN="https://danydrag00-lang.github.io";
 const API="https://api.kaggle.com/v1/kernels.KernelsApiService/";
 const BASE="https://raw.githubusercontent.com/danydrag00-lang/auraluna-music-studio/main/backend/v9/";
 const presets=["luxury_spa","deep_sleep","meditation","study_focus","emotional_relaxation","peaceful_piano","yoga_zen","happy_bansuri","morning_flute","garden_flute","moonlit_flute","indian_meditation","rain_sleep","ocean_sleep","forest_relaxation","river_relaxation"];
-const instruments=["felt_piano","grand_piano","flute","cello","harp","handpan","bansuri","singing_bowls","clarinet","oboe","bassoon","nylon_guitar","upright_piano","steel_guitar"];
+const instruments=["felt_piano","grand_piano","flute","cello","harp","handpan","bansuri","singing_bowls","clarinet","oboe","bassoon","nylon_guitar","upright_piano","steel_guitar","steinway_b","concert_harp","orchestral_flute","cello_section"];
+const expansionInstruments=["steinway_b","concert_harp","orchestral_flute","cello_section"];
 const nature=["none","rain","river","ocean","forest"];
 const stemNames=[...instruments,...nature.slice(1).map(name=>"nature_"+name)].map(name=>"stem_"+name+".flac");
 function validate(r){
@@ -32,7 +33,7 @@ function validate(r){
  if(natureOnly&&out.variations!==1)throw Error("Nature-only mode supports one variation.");
  if(out.seconds*out.variations>(natureOnly?43200:out.engine==="aria"?900:3600))throw Error("Combined duration exceeds the per-job limit.");
  if(out.seconds>900&&!["mp3","m4a"].includes(out.format))throw Error("For tracks longer than 15 minutes, choose MP3 or YouTube Ready AAC.");
- if(out.instruments?.some(x=>['clarinet','oboe','bassoon','nylon_guitar','upright_piano','steel_guitar'].includes(x))&&(!['fast','studio'].includes(out.engine)||out.seconds*out.variations>180||r.extension||r.regenerate))throw Error('Experimental woodwinds require Fast or Studio, up to 3 total minutes, no extension or regeneration.');
+ if(out.instruments?.some(x=>['clarinet','oboe','bassoon','nylon_guitar','upright_piano','steel_guitar','steinway_b','concert_harp','orchestral_flute','cello_section'].includes(x))&&(!['fast','studio'].includes(out.engine)||out.seconds*out.variations>180||r.extension||r.regenerate))throw Error('Experimental woodwinds require Fast or Studio, up to 3 total minutes, no extension or regeneration.');
  if(r.extension!==undefined){
   const e=r.extension;
   if(!e||typeof e!=="object"||!/^auraluna-[a-f0-9]{32}$/.test(e.slug)||![1,2,3].includes(e.variation)||!["wav","flac"].includes(e.format)||out.format!=="flac"||out.variations!==1||out.seconds<75||out.seconds>900)throw Error("Extension requires a 60-second lossless preview, one FLAC output and total duration 75–900 seconds.");
@@ -48,11 +49,11 @@ function validate(r){
 // AI-generated musical parameters are strictly data, never executable code.
 async function composePlan(env, request){
  if(!env.AI)throw Error("Workers AI binding AI is missing");
- const allowed=instruments.filter(x=>x!=="grand_piano"&&(!["clarinet","oboe","bassoon","nylon_guitar","upright_piano","steel_guitar"].includes(x)||request.seconds*request.variations<=180));
+ const allowed=instruments.filter(x=>x!=="grand_piano"&&(!expansionInstruments.includes(x)||Boolean(env.AURALUNA_EXPANSION_DATASET))&&(!["clarinet","oboe","bassoon","nylon_guitar","upright_piano","steel_guitar","steinway_b","concert_harp","orchestral_flute","cello_section"].includes(x)||request.seconds*request.variations<=180));
  const sleep=/\b(?:deep sleep|sleep|insomnia|bedtime)\b/i.test(request.prompt);
  // Conservative literal constraints: only unambiguous exclusion clauses.
  // Do not treat all mentions of an instrument as positive requests.
- const lexicon={felt_piano:"felt piano",grand_piano:"grand piano",singing_bowls:"singing bowls?",bansuri:"bansuri",harp:"harp",flute:"flute",cello:"cello",handpan:"handpan",clarinet:"clarinet",oboe:"oboe",bassoon:"bassoon",nylon_guitar:"nylon(?: string)? guitar",upright_piano:"(?:meta|upright) piano",steel_guitar:"steel(?: string)? guitar",rain:"rain",river:"river",ocean:"ocean",forest:"forest"};
+ const lexicon={felt_piano:"felt piano",grand_piano:"legacy grand piano",steinway_b:"(?:steinway(?: b)?|grand piano)",concert_harp:"concert harp",orchestral_flute:"orchestral flute",cello_section:"cello section",singing_bowls:"singing bowls?",bansuri:"bansuri",harp:"harp",flute:"flute",cello:"cello",handpan:"handpan",clarinet:"clarinet",oboe:"oboe",bassoon:"bassoon",nylon_guitar:"nylon(?: string)? guitar",upright_piano:"(?:meta|upright) piano",steel_guitar:"steel(?: string)? guitar",rain:"rain",river:"river",ocean:"ocean",forest:"forest"};
  const promptText=request.prompt.toLowerCase();
  const excluded=new Set(),required=new Set();
  const clauses=promptText.split(/[.!?;\n]/);
@@ -64,6 +65,7 @@ async function composePlan(env, request){
    const regex=new RegExp("\\b"+pattern+"\\b","i");
    if(regex.test(negative))excluded.add(name);
    // Avoid matching generic flute inside a specific bamboo/Indian flute name.
+   if((name==="harp"&&/\bconcert harp\b/.test(positive))||(name==="flute"&&/\borchestral flute\b/.test(positive))||(name==="cello"&&/\bcello section\b/.test(positive)))continue;
    if(name==="flute"&&/\b(?:bamboo|indian|bansuri)\s+flute\b/.test(positive))continue;
    if(/\b(?:using|use|with|featuring)\b/.test(positive)&&regex.test(positive))required.add(name);
   }
@@ -202,7 +204,7 @@ export default {async fetch(req,env){
  if(req.method==="OPTIONS")return new Response(null,{status:204,headers});
  const url=new URL(req.url);
  const configured=Boolean(env.KAGGLE_USERNAME&&env.KAGGLE_API_TOKEN&&env.AURALUNA_ACCESS_KEY);
- if(url.pathname==="/"||url.pathname==="/health")return reply({service:"Auraluna",version:"V34-acoustic-v2",acousticV2:true,acousticV2Dataset:"dhanushdrag/auraluna-premium-acoustic-assets-v2",customBpm:true,tempoExport:true,nylonGuitar:true,aiComposer:Boolean(env.AI),composerModel:"@cf/meta/llama-3.3-70b-instruct-fp8-fast",composerPolicyRevision:3,liveResearch:true,generalWebSearch:false,freeResearchProviders:["Europe PMC","Crossref","Wikipedia"],archiveConfigured:Boolean(env.AURALUNA_ARCHIVE),configured,datasetConfigured:Boolean(env.KAGGLE_DATASET),cpuRouting:true});
+ if(url.pathname==="/"||url.pathname==="/health")return reply({service:"Auraluna",version:"V35-acoustic-expansion",expansionConfigured:Boolean(env.AURALUNA_EXPANSION_DATASET),acousticV2:true,acousticV2Dataset:"dhanushdrag/auraluna-premium-acoustic-assets-v2",customBpm:true,tempoExport:true,nylonGuitar:true,aiComposer:Boolean(env.AI),composerModel:"@cf/meta/llama-3.3-70b-instruct-fp8-fast",composerPolicyRevision:3,liveResearch:true,generalWebSearch:false,freeResearchProviders:["Europe PMC","Crossref","Wikipedia"],archiveConfigured:Boolean(env.AURALUNA_ARCHIVE),configured,datasetConfigured:Boolean(env.KAGGLE_DATASET),cpuRouting:true});
  if(!configured)return reply({error:"Credentials missing"},503);
  const bucket=env.AURALUNA_ARCHIVE;
  const slug=url.searchParams.get("slug")||"";
@@ -283,6 +285,7 @@ export default {async fetch(req,env){
   if(url.pathname==="/generate"&&req.method==="POST"){
     if(!env.KAGGLE_DATASET||!/^[-a-zA-Z0-9_]+\/[-a-zA-Z0-9_]+$/.test(env.KAGGLE_DATASET))return reply({error:"Configure KAGGLE_DATASET first"},503);
     let r;try{const raw=await req.json();if(raw.aiComposer===true){if(typeof raw.prompt!=="string"||!raw.prompt.trim()||raw.prompt.length>2000||raw.extension||raw.regenerate)throw Error("AI composer requires a prompt and a new production");const base=validate({...raw,engine:"studio"});const plan=await composePlan(env,base);r=validate({...raw,...plan,engine:"studio",composition:"thematic",gains:{}});r.score=plan.score;}else r=validate(raw);if(!r.instruments)throw Error("Select explicit instruments or nature-only mode so sources can be checked before production.");}catch(e){return reply({error:e.message},400)}
+    if(r.instruments?.some(n=>expansionInstruments.includes(n))&&!env.AURALUNA_EXPANSION_DATASET)throw Error("Acoustic expansion dataset not configured");
     const slug="auraluna-"+r.job,title=slug.replaceAll("-"," ");
     const natureOnly=Array.isArray(r.instruments)&&r.instruments.length===0&&nature.includes(r.nature)&&r.nature!=="none";
     const needsGpu=r.engine==="aria"&&!natureOnly;
@@ -292,14 +295,14 @@ export default {async fetch(req,env){
       "from pathlib import Path",
       "engine = Path('/kaggle/temp/v9-engine')",
       "engine.mkdir(parents=True, exist_ok=True)",
-      "for name in ['bootstrap.py','compose_preview.py','arrange.py','flute_songs.py','produce.py','request.py','cloud_runner.py','stage_orchestra_expansion.py','pitch_woodwinds.py','woodwind_bank.py','guitar_bank.py','acoustic_v2_render.py']:",
+      "for name in ['bootstrap.py','compose_preview.py','arrange.py','flute_songs.py','produce.py','request.py','cloud_runner.py','stage_orchestra_expansion.py','pitch_woodwinds.py','woodwind_bank.py','guitar_bank.py','acoustic_v2_render.py','expansion_render.py']:",
       "    urllib.request.urlretrieve("+JSON.stringify(BASE)+" + name, engine / name)",
       "request = engine / 'job.json'",
       "request.write_text("+payload+")",
       await runner(slug,"[sys.executable,str(engine / 'cloud_runner.py'),str(request)]")
     ].join("\n");
     // A script kernel keeps submitted source small; no credentials in notebook source.
-    const result=await call("SaveKernel",{slug:env.KAGGLE_USERNAME+"/"+slug,newTitle:title,text:source,language:"python",kernelType:"script",isPrivate:true,enableGpu:needsGpu,enableTpu:false,...(needsGpu?{machineShape:"NvidiaTeslaT4"}:{}),enableInternet:true,datasetDataSources:[...new Set([env.KAGGLE_DATASET,'dhanushdrag/auraluna-premium-acoustic-assets-v2'])],kernelDataSources:r.extension||r.regenerate?[env.KAGGLE_USERNAME+"/"+(r.extension||r.regenerate).slug]:[],competitionDataSources:[],modelDataSources:[]});
+    const result=await call("SaveKernel",{slug:env.KAGGLE_USERNAME+"/"+slug,newTitle:title,text:source,language:"python",kernelType:"script",isPrivate:true,enableGpu:needsGpu,enableTpu:false,...(needsGpu?{machineShape:"NvidiaTeslaT4"}:{}),enableInternet:true,datasetDataSources:[...new Set([env.KAGGLE_DATASET,'dhanushdrag/auraluna-premium-acoustic-assets-v2',...(r.instruments?.some(n=>expansionInstruments.includes(n))?[env.AURALUNA_EXPANSION_DATASET]:[])])],kernelDataSources:r.extension||r.regenerate?[env.KAGGLE_USERNAME+"/"+(r.extension||r.regenerate).slug]:[],competitionDataSources:[],modelDataSources:[]});
     if(!result.ref&&!result.kernelId)throw Error("Kaggle did not confirm notebook creation");
     return reply({job:r.job,slug,directStop:Boolean(bucket),version:result.versionNumber??null,status:"submitted",compute:needsGpu?"GPU":"CPU",natureLayers:r.nature_layers??null,aacMode:r.aac_mode,seed:["fast","studio"].includes(r.engine)?(r.seed||r.job):null,seedVariation:r.seed_variation,mastering:r.mastering,tuning:r.tuning,bpm:r.bpm??null,score:r.score??null,composition:["fast","studio"].includes(r.engine)&&!natureOnly?r.composition:null},202);
   }
@@ -444,13 +447,13 @@ export default {async fetch(req,env){
   }
   if(url.pathname==="/outputs"&&req.method==="GET"){
     const result=await call("ListKernelSessionOutput",{...query,pageSize:100});
-    const files=(result.files||[]).filter(f=>/^results\/variation_[1-3]_(music\.(mp3|m4a|wav|flac)|licences\.json|completed\.json|score\.mid|stem_(felt_piano|grand_piano|flute|cello|harp|handpan|bansuri|singing_bowls|clarinet|oboe|bassoon|nature_(rain|river|ocean|forest))\.flac)$/.test(f.fileName||""));
+    const files=(result.files||[]).filter(f=>/^results\/variation_[1-3]_(music\.(mp3|m4a|wav|flac)|licences\.json|completed\.json|score\.mid|stem_(felt_piano|grand_piano|flute|cello|harp|handpan|bansuri|singing_bowls|clarinet|oboe|bassoon|nylon_guitar|upright_piano|steel_guitar|steinway_b|concert_harp|orchestral_flute|cello_section|nature_(rain|river|ocean|forest))\.flac)$/.test(f.fileName||""));
     // Return names only; signed output URLs must be requested separately.
     return reply({files:files.map(f=>({name:f.fileName}))});
   }
   if(["/download","/file"].includes(url.pathname)&&req.method==="GET"){
     const name=url.searchParams.get("file")||"";
-    if(!/^results\/variation_[1-3]_(music\.(mp3|m4a|wav|flac)|licences\.json|completed\.json|score\.mid|stem_(felt_piano|grand_piano|flute|cello|harp|handpan|bansuri|singing_bowls|clarinet|oboe|bassoon|nature_(rain|river|ocean|forest))\.flac)$/.test(name))return reply({error:"Invalid output file"},400);
+    if(!/^results\/variation_[1-3]_(music\.(mp3|m4a|wav|flac)|licences\.json|completed\.json|score\.mid|stem_(felt_piano|grand_piano|flute|cello|harp|handpan|bansuri|singing_bowls|clarinet|oboe|bassoon|nylon_guitar|upright_piano|steel_guitar|steinway_b|concert_harp|orchestral_flute|cello_section|nature_(rain|river|ocean|forest))\.flac)$/.test(name))return reply({error:"Invalid output file"},400);
     const result=await call("ListKernelSessionOutput",{...query,pageSize:100});
     const file=(result.files||[]).find(f=>f.fileName===name);
     if(!file?.url)return reply({error:"Output not available"},404);
