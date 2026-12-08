@@ -156,6 +156,13 @@ def run(cmd,log,env=None):
     started=time.monotonic()
     try:
         with log.open("a") as f:subprocess.run(cmd,stdout=f,stderr=subprocess.STDOUT,check=True,env=env)
+    except subprocess.CalledProcessError:
+        # Surface the child traceback in Kaggle, not just the wrapper error.
+        from collections import deque
+        with log.open(errors="replace") as f:
+            print("CHILD PROCESS ERROR:",Path(cmd[1]).name,flush=True)
+            for line in deque(f,maxlen=60):print(line.rstrip(),flush=True)
+        raise
     finally:
         print(f"PERF {Path(cmd[1]).name}: {time.monotonic()-started:.1f}s",flush=True)
 def valid(path,frames):
