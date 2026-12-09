@@ -4,6 +4,7 @@ Score diagnostics are explicit musical proxies, never a claim of human
 listening or consciousness. Generation is delegated to a trained provider.
 """
 import json
+import os
 import math
 import statistics
 import sys
@@ -64,11 +65,12 @@ def shape_sleep(midi, request):
     if not shifts:raise ValueError("Neural piano register too wide")
     shift=min(shifts,key=lambda s:abs(statistics.median(pitches)+s-59)+.15*abs(s))
     center=statistics.median(n.velocity for n in notes)
+    gentle=os.environ.get("AURALUNA_SLEEP_TOUCH")=="gentle"
     for n in notes:
         n.start=.12+(n.start-first)*scale
         n.end=.12+(n.end-first)*scale
         n.pitch+=shift
-        n.velocity=max(22,min(65,round(39+.65*(n.velocity-center))))
+        n.velocity=max(22,min(65,round((36 if gentle else 39)+.65*(n.velocity-center))))
     # Preserve rolled chords and melodic notes. Only resolve overlapping reattacks
     # on the same key, which cannot be played as separate voices on a piano.
     last={}
