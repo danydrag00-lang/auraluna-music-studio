@@ -36,7 +36,7 @@ def index(root,bank):
     if len({r["midi"] for r in rows})<3:raise RuntimeError("Insufficient expansion coverage")
     return rows
 
-@lru_cache(maxsize=16)
+@lru_cache(maxsize=48)
 def read(path,digest):
     if hashlib.sha256(Path(path).read_bytes()).hexdigest()!=digest:raise RuntimeError("Expansion checksum mismatch")
     x,sr=sf.read(path,dtype="float32",always_2d=True)
@@ -98,7 +98,7 @@ def piano_prepared(path,digest):
                 if clean.shape==x.shape and np.isfinite(clean).all():x=clean.astype(np.float32)
     return x
 
-@lru_cache(maxsize=24)
+@lru_cache(maxsize=48)
 def piano_pitch(path,digest,pitch,measured,dry=False):
     from fractions import Fraction
     if dry:
@@ -111,6 +111,14 @@ def piano_pitch(path,digest,pitch,measured,dry=False):
     if abs(pitch-measured)<(.15 if dry else .01):return x
     f=Fraction(1/ratio).limit_denominator(1000)
     return resample_poly(x,f.numerator,f.denominator,axis=0).astype(np.float32)
+
+@lru_cache(maxsize=32)
+def soft_piano_pitch(path,digest,pitch,measured):
+    x=piano_pitch(path,digest,pitch,measured,dry=True)
+    upper=sosfilt(_SOFT_FILTER,x,axis=0)
+    return (x-(1-10**(-2/20))*upper).astype(np.float32)
+
+_SOFT_FILTER=butter(1,2600,fs=SR,btype="highpass",output="sos")
 
 def dynamic(r):
     d=r["dynamic_label"]
@@ -194,7 +202,7 @@ def render(root,bank,notes,frames,rng,pedal_controls=None,solo_sleep=False):
         sustained=bank in ("flute","cello")
         release=.65 if sustained else .8
         if bank=="steinway_b":
-            x=piano_pitch(path,r["id"],n.pitch,r["measured_midi"],dry=solo_sleep)
+            x=soft_piano_pitch(path,r["id"],n.pitch,r["measured_midi"]) if gentle else piano_pitch(path,r["id"],n.pitch,r["measured_midi"],dry=solo_sleep)
             # Preserve the recorded decay, with a register-dependent release.
             # Shorten same-key tails at a reattack rather than stacking voices.
             release=.35 if pedal_controls is not None else ((.75 if n.pitch<60 else .55) if solo_sleep else (1.45 if n.pitch<60 else 1.15))
@@ -218,9 +226,7 @@ def render(root,bank,notes,frames,rng,pedal_controls=None,solo_sleep=False):
         attack=(.012+.018*max(0.,min(1.,(48-n.velocity)/24))) if bank=="steinway_b" else (.09 if sustained else .008)
         if solo_sleep and bank=="steinway_b":attack=.008+.010*max(0.,min(1.,(48-n.velocity)/24))
         if gentle:
-            # A small high-frequency trim, not a simulated felt instrument.
-            upper=sosfilt(butter(1,2600,fs=SR,btype="highpass",output="sos"),y,axis=0)
-            y=(y-(1-10**(-2/20))*upper).astype(np.float32)
+            # Soft tone already applied to the cached recording.
             attack=.018+.008*max(0.,min(1.,(48-n.velocity)/24))
         a=min(length//2,int(attack*SR))
         b=min(length//2,int(release*SR))
