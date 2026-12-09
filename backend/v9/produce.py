@@ -64,7 +64,7 @@ def seed_for(*parts):return int(hashlib.sha256(":".join(map(str,(creative_seed,*
 if not job_id.isalnum():p.error("Job ID must be alphanumeric")
 job=ROOT/"jobs"/job_id; job.mkdir(parents=True,exist_ok=True)
 manifest=job/"job.json"
-config={"quality_revision":44,"mastering":a.mastering,"seed_variation":a.seed_variation,"seed":creative_seed,"aac_mode":a.aac_mode,"tuning":a.tuning,"nature_layers":a.nature_layers,"composition":a.composition,"engine":a.engine,"preset":a.preset,"seconds":a.seconds,"format":a.format,"variations":a.variations}
+config={"quality_revision":45,"mastering":a.mastering,"seed_variation":a.seed_variation,"seed":creative_seed,"aac_mode":a.aac_mode,"tuning":a.tuning,"nature_layers":a.nature_layers,"composition":a.composition,"engine":a.engine,"preset":a.preset,"seconds":a.seconds,"format":a.format,"variations":a.variations}
 if a.bpm is not None:config['bpm']=a.bpm
 ai_score=json.loads(os.environ['AURALUNA_AI_SCORE']) if 'AURALUNA_AI_SCORE' in os.environ else None
 if ai_score is not None:config['ai_score']=ai_score
@@ -154,7 +154,7 @@ if editable:
 if shutil.disk_usage(job).free<required:raise RuntimeError("Insufficient estimated free disk; choose shorter duration, fewer variations or MP3")
 overlap=4*SR
 # Equal-size 15–60 second source sections; no final tiny section.
-section_limit=120 if a.engine in ("fast","studio","trained") else 60
+section_limit=60 if a.engine=="trained" else (120 if a.engine in ("fast","studio") else 60)
 count=max(1,math.ceil((a.seconds-4)/(section_limit-4))) if mood else 0
 section_seconds=max(15,math.ceil((a.seconds+4*max(0,count-1))/max(1,count)))
 def run(cmd,log,env=None):
@@ -367,7 +367,8 @@ for v in range(1,a.variations+1):
                         shutil.copy2(stem,folder/stem.name)
                     state["sections"][key]={"signature":signature,"fingerprint":fingerprint,"similarity":maximum,"instrument_events":rendered,"track_quality":track_quality,"audio_review":review,"opening":section_report.get("opening",{}),"file":str(dest.relative_to(job))}
                     save();break
-                except (subprocess.CalledProcessError,RuntimeError,ValueError):
+                except (subprocess.CalledProcessError,RuntimeError,ValueError) as exc:
+                    print(f"Section {i+1}/{count}, attempt {attempt+1}/3 rejected: {exc}",flush=True)
                     if attempt==2:raise
             else:raise RuntimeError("Repeated composition; retry job")
         budget-=1
