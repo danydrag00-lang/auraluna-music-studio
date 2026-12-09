@@ -10,8 +10,30 @@ from pathlib import Path
 from types import SimpleNamespace
 
 _MODEL = None
+_MPS_FAILED = False
+
+def select_device(torch):
+    if torch.cuda.is_available():return "cuda"
+    if not _MPS_FAILED and os.environ.get("AURALUNA_DEVICE","auto")!="cpu" and getattr(torch.backends,"mps",None) is not None and torch.backends.mps.is_available():return "mps"
+    return "cpu"
 
 def generate(request_path, output_path):
+    global _MODEL, _MPS_FAILED
+    import torch
+    device=select_device(torch)
+    try:
+        return _generate(request_path,output_path,device)
+    except (RuntimeError,NotImplementedError,TypeError,AssertionError) as exc:
+        if device!="mps":raise
+        print(f"MPS unavailable for this model: {exc}; retrying on CPU",flush=True)
+        _MPS_FAILED=True
+        _MODEL=None
+        import gc
+        gc.collect()
+        torch.mps.empty_cache()
+    return _generate(request_path,output_path,"cpu")
+
+def _generate(request_path, output_path,device):
     global _MODEL
     request_path, output_path = Path(request_path), Path(output_path)
     request = json.loads(request_path.read_text())
@@ -32,7 +54,7 @@ def generate(request_path, output_path):
         raise ValueError("Specify 1–15 unique General MIDI programs")
     if not 15 <= seconds <= 120 or not 30 <= bpm <= 140:
         raise ValueError("Supported duration 15–120 seconds and tempo 30–140 BPM")
-    device = "cuda" if torch.cuda.is_available() else "cpu"
+    print(f"Neural compute device: {device.upper()}",flush=True)
     key=(str(checkout),str(weights),device)
     if _MODEL!=key:
         import time
@@ -88,7 +110,7 @@ def generate(request_path, output_path):
                         print(f"PERF duration reached: {generated}/{event_budget} events",flush=True)
                         break
         finally:
-            stream.close()
+            if hasattr(stream,"close"):stream.close()
     raw = output_path.with_suffix(".raw.mid")
     try:
         raw.write_bytes(MIDI.score2midi(tok.detokenize(rows)))
