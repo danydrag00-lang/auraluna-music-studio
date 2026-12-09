@@ -22,6 +22,15 @@ class Regression(unittest.TestCase):
         self.assertTrue(all(abs((notes[i].start-notes[0].start)-(before[i][1]-before[0][1])*(notes[-1].start-notes[0].start)/28)<1e-6 for i in range(len(notes))))
         self.assertTrue(evaluate(midi,req)["eligible"])
 class StudioRegression(unittest.TestCase):
+    def test_soft_prompt(self):
+        from local_studio import compile_prompt
+        self.assertEqual(compile_prompt("Soft piano for deep sleep")["touch"],"gentle")
+        self.assertEqual(compile_prompt("Soft piano for deep sleep")["bpm"],40)
+        self.assertEqual(compile_prompt("Soft piano at 44 BPM")["bpm"],44)
+        self.assertEqual(compile_prompt("Deep sleep piano")["bpm"],44)
+        self.assertEqual(compile_prompt("Deep sleep piano without rain")["touch"],"expressive")
+        with self.assertRaises(ValueError):compile_prompt("Piano with flute")
+
     def test_section_progress(self):
         import tempfile
         from pathlib import Path
