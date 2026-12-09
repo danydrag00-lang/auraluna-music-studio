@@ -89,11 +89,7 @@ def shape_sleep(midi, request):
     previous_onset=-10.
     for j,group in enumerate(groups):
         onset=group[0].start
-        if onset-previous_onset<.90:
-            if j==len(groups)-1 and kept:
-                # The final group must obey the same spacing as earlier groups.
-                continue
-            continue
+        if onset-previous_onset<.90:continue
         previous_onset=onset
         unique = {}
         for n in group:
@@ -107,6 +103,10 @@ def shape_sleep(midi, request):
         selected=[top_note]
         for n in voicing[:-1]:
             if all(abs(n.pitch-m.pitch)%12 not in (1,2,6,10,11) for m in selected):selected.append(n)
+        # Budget voices across the full piece, not just the beginning.
+        remaining_groups=max(1,math.ceil((seconds-onset)/.90))
+        remaining_notes=max(1,int(seconds*1.9)-len(kept))
+        selected=selected[:max(1,min(3,remaining_notes//remaining_groups))]
         voicing=sorted(selected,key=lambda n:n.pitch)
         top = max(n.pitch for n in voicing)
         for n in voicing:
