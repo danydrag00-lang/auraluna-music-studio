@@ -1,0 +1,126 @@
+"""Local CPU neural studio. No cloud compute, shell input or public listener."""
+import hashlib, json, os, secrets, subprocess, sys, threading, uuid, webbrowser
+from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
+from pathlib import Path
+from urllib.parse import urlsplit
+from request import normalize, command
+
+HOME=Path.home()/".auraluna"
+ROOT=HOME/"production"
+ENGINE=Path(__file__).resolve().parent
+TOKEN=secrets.token_urlsafe(32)
+LOCK=threading.Lock()
+STATE={"state":"IDLE"}
+PROCESS=None
+PORT=8765
+ORIGIN=f"http://127.0.0.1:{PORT}"
+def setup():
+    config=json.loads((HOME/"config.json").read_text())
+    weights=Path(config["weights"]).expanduser().resolve()
+    assets=Path(config["assets"]).expanduser().resolve()
+    source=HOME/"skytnt-source"
+    assert (source/"app.py").is_file(), "SkyTNT source missing"
+    assert weights.is_file() and (weights.parent/"config.json").is_file(), "Model missing"
+    assert (assets/"expansion-index.json").is_file(), "Acoustic expansion missing"
+    manifest=json.loads((weights.parent/"manifest.json").read_text())
+    row=next(x for x in manifest["files"] if x["name"]==weights.name)
+    with weights.open("rb") as f:
+        if hashlib.file_digest(f,"sha256").hexdigest()!=row["sha256"]:raise RuntimeError("Model checksum mismatch")
+    for n in ("models","instruments","nature","licenses","jobs","productions","logs"):
+        (ROOT/n).mkdir(parents=True,exist_ok=True)
+    return dict(os.environ,AURALUNA_ROOT=str(ROOT),AURALUNA_EXPANSION=str(assets),AURALUNA_ACOUSTIC_V2=str(assets),AURALUNA_SKYTNT_SOURCE=str(source),AURALUNA_SKYTNT_WEIGHTS=str(weights),CUDA_VISIBLE_DEVICES="",OMP_NUM_THREADS="4")
+ENV=None
+def job_folder():
+    return ROOT/"jobs"/STATE["job"]/"variation_1"
+def run_job(r):
+    global PROCESS
+    try:
+        log=ROOT/"logs"/(r["job"]+".log")
+        with log.open("w") as f:
+            with LOCK:
+                if STATE["state"]=="STOPPING":
+                    STATE["state"]="CANCELLED";return
+                PROCESS=subprocess.Popen(command(r,70),env=ENV,stdout=f,stderr=subprocess.STDOUT,start_new_session=True)
+            code=PROCESS.wait()
+        with LOCK:
+            if STATE["state"]=="STOPPING":STATE["state"]="CANCELLED"
+            elif code:STATE.update(state="FAILED",error=f"Neural renderer exited ({code}). See production log.")
+            else:
+                folder=job_folder()
+                report=json.loads((folder/"completed.json").read_text())
+                if report["quality"]["release_verification"]["status"]!="verified" or not (folder/"music.m4a").is_file():raise RuntimeError("Release verification failed")
+                STATE.update(state="COMPLETE",artisticApproval=False)
+    except Exception as e:
+        with LOCK:STATE.update(state="FAILED",error=str(e))
+    finally:
+        with LOCK:PROCESS=None
+HTML="""<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>Auraluna Local Studio</title><style>
+body{background:#101014;color:#eee;font:16px system-ui;max-width:720px;margin:60px auto;padding:20px}textarea,select,button{font:inherit;border:1px solid #555;border-radius:9px;padding:12px;color:#eee;background:#202025}textarea{width:95%;min-height:100px}button{background:#a51e40;cursor:pointer;margin:12px 8px 12px 0}button:disabled{opacity:.45}pre{white-space:pre-wrap;color:#aaa;font-size:12px;max-height:220px;overflow:auto}a{color:#ff8eab}audio{width:100%}
+</style><h1>Auraluna Music Studio</h1><p>Local neural piano · Mac · no Kaggle</p><p>Experimental solo Steinway deep sleep. Prompts must describe quiet piano sleep music; other instruments and ambience are not supported in this release.</p><textarea id=p>Create peaceful deep sleep music with warm acoustic piano, soft melodies and gentle dynamics.</textarea><p><label>Duration <select id=d><option value=30>30-second test</option><option value=60>1 minute</option><option value=1800>30 minutes (experimental)</option><option value=3600>60 minutes (experimental)</option></select></label></p><button id=g>Generate Music</button><button id=c>Stop</button><p id=s>Ready</p><div id=o></div><pre id=l></pre><script>
+const token="__TOKEN__",q=id=>document.getElementById(id);
+async function api(path,body){let r=await fetch(path,{method:body===undefined?'GET':'POST',headers:{'Content-Type':'application/json','X-Auraluna-Token':token},...(body===undefined?{}:{body:JSON.stringify(body)})});let j=await r.json();if(!r.ok)throw Error(j.error||'Request failed');return j}
+let last='';
+async function poll(){try{let j=await api('/status');q('s').textContent=j.state+(j.error?' · '+j.error:'');q('g').disabled=['RUNNING','STOPPING'].includes(j.state);q('c').disabled=j.state!=='RUNNING';q('l').textContent=j.log||'';if(j.state==='COMPLETE'&&last!==j.job){last=j.job;let a=document.createElement('audio');a.controls=true;a.src='/audio/'+j.job;let b=document.createElement('a');b.href=a.src;b.download='auraluna-'+j.job+'.m4a';b.textContent='Download music';q('o').replaceChildren(a,b);}}catch(e){q('s').textContent=e.message}}
+q('g').onclick=async()=>{q('g').disabled=true;try{await api('/generate',{prompt:q('p').value,seconds:Number(q('d').value)});q('o').replaceChildren();await poll()}catch(e){q('s').textContent=e.message;q('g').disabled=false}};
+q('c').onclick=async()=>{try{await api('/stop',{});await poll()}catch(e){q('s').textContent=e.message}};
+setInterval(poll,2500);poll();
+</script>"""
+class Handler(BaseHTTPRequestHandler):
+    def send_json(self,data,status=200):
+        b=json.dumps(data).encode();self.send_response(status);self.send_header("Content-Type","application/json");self.send_header("Content-Length",str(len(b)));self.send_header("Cache-Control","no-store");self.end_headers();self.wfile.write(b)
+    def host_ok(self):return self.headers.get("Host")==f"127.0.0.1:{PORT}"
+    def authorized(self):return self.host_ok() and secrets.compare_digest(self.headers.get("X-Auraluna-Token",""),TOKEN)
+    def do_GET(self):
+        if not self.host_ok():return self.send_json({"error":"Invalid host"},403)
+        path=urlsplit(self.path).path
+        if path=="/":
+            b=HTML.replace("__TOKEN__",TOKEN).encode();self.send_response(200);self.send_header("Content-Type","text/html; charset=utf-8");self.send_header("Cache-Control","no-store");self.send_header("X-Frame-Options","DENY");self.send_header("Content-Length",str(len(b)));self.end_headers();self.wfile.write(b);return
+        if path.startswith("/audio/"):
+            with LOCK:
+                if STATE["state"]!="COMPLETE" or path!="/audio/"+STATE.get("job",""):return self.send_json({"error":"Not available"},404)
+                f=job_folder()/"music.m4a"
+            self.send_response(200);self.send_header("Content-Type","audio/mp4");self.send_header("Content-Length",str(f.stat().st_size));self.send_header("Cross-Origin-Resource-Policy","same-origin");self.end_headers()
+            import shutil
+            with f.open("rb") as stream:shutil.copyfileobj(stream,self.wfile)
+            return
+        if not self.authorized():return self.send_json({"error":"Unauthorized"},403)
+        if path=="/status":
+            with LOCK: result=dict(STATE)
+            if result.get("job"):
+                log=ROOT/"logs"/(result["job"]+".log")
+                if log.exists():
+                    with log.open("rb") as f:f.seek(max(0,log.stat().st_size-6000));result["log"]=f.read().decode(errors="replace")
+            return self.send_json(result)
+        self.send_json({"error":"Not found"},404)
+    def do_POST(self):
+        global PROCESS
+        if not self.authorized() or self.headers.get("Origin")!=ORIGIN:return self.send_json({"error":"Unauthorized"},403)
+        try:
+            n=int(self.headers.get("Content-Length","0"))
+            if not 0<n<=4096:raise ValueError("Invalid request size")
+            data=json.loads(self.rfile.read(n))
+            with LOCK:
+                if self.path=="/stop":
+                    if STATE["state"]=="RUNNING":
+                        STATE["state"]="STOPPING"
+                        if PROCESS:
+                            import signal
+                            os.killpg(PROCESS.pid,signal.SIGTERM)
+                    return self.send_json(dict(STATE))
+                if self.path!="/generate":return self.send_json({"error":"Not found"},404)
+                if PROCESS is not None or STATE["state"] in ("RUNNING","STOPPING"):return self.send_json({"error":"Production active"},409)
+                prompt=data.get("prompt","")
+                if not isinstance(prompt,str) or not 1<=len(prompt)<=2000:raise ValueError("Enter a prompt")
+                import re
+                if not re.search(r"sleep|bedtime|piano",prompt,re.I) or re.search(r"\b(harp|flute|cello|guitar|rain|ocean|forest|bansuri|drums|vocals|singing)\b",prompt,re.I):raise ValueError("Local beta supports solo acoustic sleep piano only. No other instruments or ambience.")
+                r=normalize(dict(engine="trained",preset="deep_sleep",instruments=["steinway_b"],nature="none",seconds=data["seconds"],format="m4a",aac_mode="balanced",mastering="sleep",variations=1,job=uuid.uuid4().hex,prompt=prompt))
+                STATE.clear();STATE.update(state="RUNNING",job=r["job"])
+                threading.Thread(target=run_job,args=(r,),daemon=True).start()
+                return self.send_json(dict(STATE),202)
+        except Exception as e:self.send_json({"error":str(e)},400)
+if __name__=="__main__":
+    ENV=setup()
+    server=ThreadingHTTPServer(("127.0.0.1",PORT),Handler)
+    print(ORIGIN,flush=True)
+    if "--no-browser" not in sys.argv:webbrowser.open(ORIGIN)
+    server.serve_forever()
