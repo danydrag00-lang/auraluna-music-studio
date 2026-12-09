@@ -565,7 +565,11 @@ if not a.section:
 arr=pm.PrettyMIDI()
 for name,ns in parts.items():
     if not ns:continue
-    i=pm.Instrument({"felt_piano":0,"grand_piano":0,"harp":46,"cello":42,"flute":73,"handpan":114,"clarinet":71,"oboe":68,"bassoon":70,"nylon_guitar":24,"upright_piano":0,"steel_guitar":25,"steinway_b":0,"concert_harp":46,"orchestral_flute":73,"cello_section":42}[name],name=name);i.notes=ns;arr.instruments.append(i)
+    i=pm.Instrument({"felt_piano":0,"grand_piano":0,"harp":46,"cello":42,"flute":73,"handpan":114,"clarinet":71,"oboe":68,"bassoon":70,"nylon_guitar":24,"upright_piano":0,"steel_guitar":25,"steinway_b":0,"concert_harp":46,"orchestral_flute":73,"cello_section":42}[name],name=name);i.notes=ns
+    if name=="steinway_b" and os.environ.get("AURALUNA_TRAINED_PERFORMANCE")=="1":
+        i.control_changes=[pm.ControlChange(64,int(c.value),float(c.time)) for inst in original.instruments if not inst.is_drum and inst.program==0 for c in inst.control_changes if c.number==64 and 0<=c.time<=a.seconds]
+        i.control_changes.sort(key=lambda c:c.time)
+    arr.instruments.append(i)
 arr.write(str(out/"ensemble.mid"))
 licences=[]
 for p in (root/"licenses").glob("*.json"):
