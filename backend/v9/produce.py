@@ -64,7 +64,7 @@ def seed_for(*parts):return int(hashlib.sha256(":".join(map(str,(creative_seed,*
 if not job_id.isalnum():p.error("Job ID must be alphanumeric")
 job=ROOT/"jobs"/job_id; job.mkdir(parents=True,exist_ok=True)
 manifest=job/"job.json"
-config={"quality_revision":45,"mastering":a.mastering,"seed_variation":a.seed_variation,"seed":creative_seed,"aac_mode":a.aac_mode,"tuning":a.tuning,"nature_layers":a.nature_layers,"composition":a.composition,"engine":a.engine,"preset":a.preset,"seconds":a.seconds,"format":a.format,"variations":a.variations}
+config={"quality_revision":46,"mastering":a.mastering,"seed_variation":a.seed_variation,"seed":creative_seed,"aac_mode":a.aac_mode,"tuning":a.tuning,"nature_layers":a.nature_layers,"composition":a.composition,"engine":a.engine,"preset":a.preset,"seconds":a.seconds,"format":a.format,"variations":a.variations}
 if a.bpm is not None:config['bpm']=a.bpm
 ai_score=json.loads(os.environ['AURALUNA_AI_SCORE']) if 'AURALUNA_AI_SCORE' in os.environ else None
 if ai_score is not None:config['ai_score']=ai_score
@@ -324,8 +324,16 @@ for v in range(1,a.variations+1):
                         steps=np.abs(np.diff([n.pitch for n in tops]))
                         review["musical_flow"]={"note_coverage_fraction":covered/section_seconds,"polyphonic_duration_fraction":polyphonic_seconds/section_seconds,"longest_score_gap_seconds":longest_gap,"onset_interval_cv":float(np.std(intervals)/max(np.mean(intervals),1e-9)) if len(intervals)>1 else None,"upper_voice_stepwise_fraction":float(np.mean(steps<=2)) if len(steps) else None,"source_engine":a.engine,"human_performance_verified":False,"scope":"Score continuity and onset-group upper voice proxy; not proof of human composition"}
                         if mood=="deep_sleep" and expected=={"steinway_b"}:
-                            if covered/section_seconds<.60:concerns.append("insufficient musical continuity")
-                            if polyphonic_seconds/section_seconds<.15:concerns.append("insufficient overlapping voices")
+                            if a.engine=="trained":
+                                # Sparse solo sleep is intentionally monophonic.
+                                # Judge continuity from the actual acoustic tails as well as score gaps.
+                                review["musical_flow"]["profile"]="sparse_trained_solo"
+                                if review["active_fraction"]<.35 or longest_gap>6.0:concerns.append("insufficient sparse solo continuity")
+                                if len(events)/section_seconds>.95:concerns.append("excessive sparse solo note density")
+                                if maximum_voices>1:concerns.append("unexpected sparse solo MIDI overlap")
+                            else:
+                                if covered/section_seconds<.60:concerns.append("insufficient musical continuity")
+                                if polyphonic_seconds/section_seconds<.15:concerns.append("insufficient overlapping voices")
                     if mood=="deep_sleep" and events:
                         if crowded/section_seconds>.45:concerns.append("excessive simultaneous note overlap")
                         if velocity_spread>35:concerns.append("excessive note velocity variation")
