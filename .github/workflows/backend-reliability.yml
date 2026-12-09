@@ -27,3 +27,4 @@ jobs:
       - run: python tests/backend_checks.py
       - run: python tests/tempo_test.py
       - run: python backend/v9/steinway_regression.py
+      - run: python backend/v9/test_pedal_controls.py
