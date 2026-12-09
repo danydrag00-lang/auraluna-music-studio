@@ -64,7 +64,7 @@ def seed_for(*parts):return int(hashlib.sha256(":".join(map(str,(creative_seed,*
 if not job_id.isalnum():p.error("Job ID must be alphanumeric")
 job=ROOT/"jobs"/job_id; job.mkdir(parents=True,exist_ok=True)
 manifest=job/"job.json"
-config={"quality_revision":48,"mastering":a.mastering,"seed_variation":a.seed_variation,"seed":creative_seed,"aac_mode":a.aac_mode,"tuning":a.tuning,"nature_layers":a.nature_layers,"composition":a.composition,"engine":a.engine,"preset":a.preset,"seconds":a.seconds,"format":a.format,"variations":a.variations}
+config={"quality_revision":49,"mastering":a.mastering,"seed_variation":a.seed_variation,"seed":creative_seed,"aac_mode":a.aac_mode,"tuning":a.tuning,"nature_layers":a.nature_layers,"composition":a.composition,"engine":a.engine,"preset":a.preset,"seconds":a.seconds,"format":a.format,"variations":a.variations}
 if a.bpm is not None:config['bpm']=a.bpm
 # Optional local performer; absent by default to preserve current production.
 pianist=None
@@ -307,6 +307,17 @@ for v in range(1,a.variations+1):
                     jumps=float(np.mean(changes>12)) if changes.size else 0.
                     review={"low_mid_fraction":low_mid,"high_frequency_fraction":high,"abrupt_level_change_fraction":jumps,"active_fraction":float(len(active)/max(len(rms),1)),"attempt":attempt+1,"method":"PCM spectral and dynamics heuristics; not subjective listening"}
                     concerns=[]
+                    if a.engine=="trained" and mood=="deep_sleep" and expected=={"steinway_b"}:
+                        left,right=audio[:,0],audio[:,1]
+                        stereo_energy=float(np.mean(audio*audio,dtype=np.float64))
+                        mono_energy=float(np.mean(((left+right)*.5)**2,dtype=np.float64))
+                        mono_loss=10*math.log10(max(mono_energy,1e-20)/max(stereo_energy,1e-20))
+                        review["mono_fold_down_db"]=mono_loss
+                        review["stereo_correlation"]=float(np.corrcoef(left,right)[0,1]) if np.std(left)>0 and np.std(right)>0 else None
+                        review["leading_activity_seconds"]=float(np.argmax(rms>max(float(np.max(rms))*.04,1e-8)))*.1
+                        review["mains_band_fraction"]=float(spectrum[((hz>=45)&(hz<=65))].sum()/energy)
+                        if mono_loss<-8:concerns.append("excessive stereo cancellation")
+                        if review["leading_activity_seconds"]>1.5:concerns.append("delayed acoustic onset")
                     if mood=="deep_sleep":
                         if low_mid>.78 and len(expected)>1:concerns.append("congested register")
                         if high>.22:concerns.append("excessive upper-frequency energy")
@@ -437,6 +448,7 @@ for v in range(1,a.variations+1):
                 proc.kill();proc.wait();raise
     master_gain,peak_ceiling,fade_in,fade_out={"original":(0,-8,6,8),"sleep":(-3,-10,3,12),"spa":(0,-8,8,12),"youtube":(3,-4,6,8)}[a.mastering]
     if a.mastering=="original":fade_in,fade_out=STYLE_PROFILES[a.preset][3:5]
+    if a.engine=="trained" and a.preset=="deep_sleep" and instruments=="steinway_b":fade_in=min(fade_in,1.2)
     # Preserve at least 70% of a short preview outside the fade envelopes.
     fade_scale=min(1.0, .30*a.seconds/(fade_in+fade_out))
     fade_in*=fade_scale;fade_out*=fade_scale
@@ -748,6 +760,15 @@ for v in range(1,a.variations+1):
     quality["opening_audio_review"]["correction_db"]=opening_correction_db
     failures=[]
     if quality["opening_audio_review"]["status"]=="review_required":failures.append("opening peak exceeds calm introduction limit")
+    if a.engine=="trained" and a.preset=="deep_sleep" and instruments=="steinway_b":
+        raw=subprocess.check_output(["ffmpeg","-v","error","-i",str(temp),"-t","8","-ar",str(SR),"-ac","2","-f","f32le","pipe:1"])
+        decoded=np.frombuffer(raw,dtype="<f4").reshape(-1,2)
+        blocks=decoded[:len(decoded)//4800*4800].reshape(-1,4800,2)
+        levels=np.sqrt(np.mean(blocks**2,axis=(1,2)))
+        hits=np.flatnonzero(levels>max(float(levels.max())*.04,10**(-55/20))) if len(levels) else []
+        onset=float(hits[0])*.1 if len(hits) else None
+        quality["opening_audio_review"]["decoded_activity_onset_seconds"]=onset
+        if onset is None or onset>2.0:failures.append("delayed decoded piano opening")
     loud=quality["loudness"]
     if loud["status"]!="measured":failures.append("decoded loudness unavailable")
     elif loud["true_peak_dbtp"]>true_peak_limit:failures.append("true peak exceeds delivery limit")
