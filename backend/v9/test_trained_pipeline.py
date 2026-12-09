@@ -17,6 +17,8 @@ def main():
     p.add_argument("--expansion", required=True)
     p.add_argument("--seconds", type=int, default=15, choices=range(15, 121))
     p.add_argument("--format", choices=("wav", "flac", "mp3", "m4a"), default="m4a")
+    p.add_argument("--instruments", default="steinway_b,concert_harp,cello_section")
+    p.add_argument("--preset", choices=("luxury_spa", "peaceful_piano", "deep_sleep"), default="luxury_spa")
     a = p.parse_args()
     env = dict(os.environ, AURALUNA_ROOT=str(Path(a.root).resolve()),
                AURALUNA_SKYTNT_SOURCE=str(Path(a.source).resolve()),
@@ -27,8 +29,8 @@ def main():
             raise FileNotFoundError(key + ": " + env[key])
     job = "trainedtest" + uuid.uuid4().hex[:8]
     cmd = [sys.executable, str(Path(__file__).with_name("produce.py")),
-           "--engine", "trained", "--preset", "luxury_spa",
-           "--instruments", "steinway_b,concert_harp,cello_section",
+           "--engine", "trained", "--preset", a.preset,
+           "--instruments", a.instruments,
            "--nature", "none", "--seconds", str(a.seconds),
            "--format", a.format, "--mastering", "spa", "--max-sections", "10", "--job", job]
     subprocess.run(cmd, env=env, check=True)
@@ -44,7 +46,7 @@ def main():
     quality = data["quality"]
     if quality["release_verification"]["status"] != "verified":
         raise RuntimeError("Release gate failed")
-    if any(quality["instrument_coverage"].get(n, 0) < 1 for n in ("steinway_b", "concert_harp", "cello_section")):
+    if any(quality["instrument_coverage"].get(n, 0) < 1 for n in a.instruments.split(",")):
         raise RuntimeError("Instrument coverage failed")
     output = path.parent / data["file"]
     if not output.is_file():
