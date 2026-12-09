@@ -45,6 +45,36 @@ if trained_ensemble:
     parts={n:[note(v.pitch,v.start,v.end,v.velocity) for t in original.instruments if not t.is_drum and t.program==PROGRAMS[n] for v in t.notes if v.start<a.seconds] for n in names}
     if any(not ns for ns in parts.values()):
         raise RuntimeError("Missing independent trained instrument track")
+    # Deterministic phrase shaping on the independent neural score.
+    # Preserve pitches, chord membership and note count; no random jitter.
+    if a.mood in ("luxury_spa","deep_sleep","meditation","study_focus"):
+        for name,ns in parts.items():
+            ordered=sorted(ns,key=lambda n:(n.start,n.pitch))
+            groups=[]
+            for n in ordered:
+                if not groups or n.start-groups[-1][0].start>.025:
+                    groups.append([])
+                groups[-1].append(n)
+            center=float(np.median([n.velocity for n in ns]))
+            sustained=name in ("cello","cello_section","flute","orchestral_flute","clarinet","oboe","bassoon")
+            for j,g in enumerate(groups):
+                t=g[0].start
+                phase=(t%8.0)/8.0
+                arc=math.sin(math.pi*phase)
+                offset=.035*math.sin(2*math.pi*t/8.0)
+                next_time=groups[j+1][0].start if j+1<len(groups) else a.seconds
+                top=max(n.pitch for n in g)
+                for n in g:
+                    original_duration=n.end-n.start
+                    base=42 if a.mood=="deep_sleep" else 52
+                    emphasis=(1 if sustained else (2 if n.pitch==top else -2))
+                    n.velocity=int(np.clip(base+.65*(n.velocity-center)+8*arc-4+emphasis,24,72))
+                    start=min(a.seconds-.005,max(0.,n.start+offset))
+                    end=min(a.seconds,start+original_duration)
+                    if sustained and len(g)==1 and next_time>n.start+.10:
+                        end=min(a.seconds,max(start+.005,min(next_time-.025,end+.05)))
+                    n.start=start
+                    n.end=max(start+.001,end)
     style=os.environ.get("AURALUNA_FLUTE_STYLE")
 else:
     roles={"steinway_b":"grand_piano","concert_harp":"harp","orchestral_flute":"flute","cello_section":"cello"}
