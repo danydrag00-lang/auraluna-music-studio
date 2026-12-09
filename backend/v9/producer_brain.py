@@ -59,7 +59,7 @@ def shape_sleep(midi, request):
     # Uniform time transformation preserves rhythm, relative durations and chords.
     span=max(.01,end-first)
     scale=(seconds-.65)/span
-    if not .85<=scale<=1.8:raise ValueError("Neural phrase length unsuitable for gentle performance")
+    if not .85<=scale<=(3.2 if request.get("compact_neural_phrase") else 1.8):raise ValueError("Neural phrase length unsuitable for gentle performance")
     pitches=[n.pitch for n in notes]
     shifts=[s for s in (-24,-12,0,12,24) if min(pitches)+s>=28 and max(pitches)+s<=88]
     if not shifts:raise ValueError("Neural piano register too wide")
@@ -83,6 +83,41 @@ def shape_sleep(midi, request):
         last[n.pitch]=n
     for t in tracks:
         t.control_changes=[c for c in t.control_changes if c.number!=64]
+
+def compact_sleep_phrase(midi, request):
+    """Choose a complete onset-group prefix; preserve all its pitches.
+    Release notes at the final phrase boundary, never thin individual notes."""
+    import copy
+    seconds=float(request["seconds"])
+    notes=sorted((n for t in midi.instruments for n in t.notes),key=lambda n:(n.start,n.pitch))
+    if not notes:return None
+    first=notes[0].start
+    groups=[]
+    for n in notes:
+        if not groups or n.start-groups[-1][0].start>.045:groups.append([])
+        groups[-1].append(n)
+    choices=[]
+    count=0
+    for i,g in enumerate(groups):
+        count+=len(g)
+        boundary=groups[i+1][0].start if i+1<len(groups) else max(n.end for n in notes)
+        if count>int(3.3*seconds):break
+        if count<max(8,int(.65*seconds)) or boundary-first<(seconds-.65)/3.2:continue
+        choices.append((abs(count/seconds-2.3),boundary,count))
+    for _,boundary,count in sorted(choices)[:16]:
+        phrase=copy.deepcopy(midi)
+        for t in phrase.instruments:
+            t.notes=[n for n in t.notes if n.start<boundary-1e-7]
+            for n in t.notes:n.end=min(n.end,boundary)
+            t.control_changes=[]
+        try:
+            shape_sleep(phrase,dict(request,compact_neural_phrase=True))
+            report=evaluate(phrase,request)
+        except (ValueError,RuntimeError):continue
+        if report["eligible"] and report["score"]>=75:
+            report["phrase_recovery"]={"source_notes":len(notes),"retained_notes":count,"boundary_seconds":boundary,"scope":"Complete onset groups with boundary release and uniform stretching; no invented notes"}
+            return phrase,report
+    return None
 
 def recover_sleep_phrase(midi, request):
     """Select a complete shorter phrase at a quiet score boundary, then
@@ -229,12 +264,13 @@ def produce(request, output, provider, candidates=3, timeout=300):
                     subprocess.run([sys.executable,str(provider),str(input_path),str(path)],check=True,timeout=timeout)
                 midi = pretty_midi.PrettyMIDI(str(path))
                 original_report = evaluate(midi, brief)
-                recovered=recover_sleep_phrase(midi,brief)
+                recovered=compact_sleep_phrase(midi,brief) if brief.get("mood")=="deep_sleep" and brief["programs"]==[0] and os.environ.get("AURALUNA_LOCAL_REUSE")=="1" else None
+                if recovered is None:recovered=recover_sleep_phrase(midi,brief)
                 if recovered is not None:
                     midi,report=recovered
                     print("Recovered complete neural phrase at a quiet boundary",flush=True)
                 else:
-                    shape_sleep(midi, brief)
+                    shape_sleep(midi, dict(brief,compact_neural_phrase=os.environ.get("AURALUNA_LOCAL_REUSE")=="1"))
                     report = evaluate(midi,brief)
                 if original_report["phrase_repetition"]["max_match"] >= .80 and brief["seconds"] >= 30:
                     report["concerns"].append("original neural score excessively repetitive")
