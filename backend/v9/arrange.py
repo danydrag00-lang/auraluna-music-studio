@@ -511,7 +511,7 @@ for name,ns in parts.items():
         x=render(root,name,ns,frames,rng)
     elif name in ("steinway_b","concert_harp","orchestral_flute","cello_section"):
         from expansion_render import render
-        controls=[c for inst in original.instruments if not inst.is_drum for c in inst.control_changes if c.number==64] if name=="steinway_b" and os.environ.get("AURALUNA_TRAINED_PERFORMANCE")=="1" else None
+        controls=[c for inst in original.instruments if not inst.is_drum and inst.program==0 for c in inst.control_changes if c.number==64] if name=="steinway_b" and os.environ.get("AURALUNA_TRAINED_PERFORMANCE")=="1" else None
         x=render(os.environ["AURALUNA_EXPANSION"],{"steinway_b":"steinway_b","concert_harp":"concert_harp","orchestral_flute":"flute","cello_section":"cello"}[name],ns,frames,rng,pedal_controls=controls,solo_sleep=trained_ensemble and a.mood=="deep_sleep" and names==["steinway_b"])
     elif name in ("nylon_guitar","upright_piano","steel_guitar"):
         if not os.environ.get("AURALUNA_ACOUSTIC_V2"):raise RuntimeError("Premium acoustic dataset required")
