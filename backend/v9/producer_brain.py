@@ -49,22 +49,26 @@ def shape_sleep(midi, request):
     """Sparse performance edit of neural notes; no invented pitches."""
     if request.get("mood") != "deep_sleep" or request["programs"] != [0]:
         return
-    for track in midi.instruments:
-        if track.is_drum or track.program != 0:
+    tracks = [t for t in midi.instruments if not t.is_drum and t.program == 0]
+    ordered = sorted(((n,t) for t in tracks for n in t.notes),
+                     key=lambda pair:(pair[0].start, -pair[0].pitch))
+    kept = []
+    last = -10.
+    for n,t in ordered:
+        if n.start-last < 1.2:
             continue
-        ordered = sorted(track.notes, key=lambda n:(n.start, -n.pitch))
-        kept = []
-        last = -10.
-        for n in ordered:
-            if n.start-last < .85:
-                continue
-            n.velocity = max(28, min(45, round(36+(n.velocity-64)*.22)))
-            n.end = min(n.end, n.start+2.2)
-            if n.end <= n.start:
-                continue
-            kept.append(n)
-            last = n.start
-        track.notes = kept
+        n.velocity = max(30, min(45, round(37+(n.velocity-64)*.22)))
+        n.end = min(n.end, n.start+1.5)
+        if n.end <= n.start:
+            continue
+        kept.append((n,t))
+        last = n.start
+    for (n,t),(following,_) in zip(kept,kept[1:]):
+        n.end = min(n.end, following.start-.15)
+    for t in tracks:
+        t.notes = [n for n,owner in kept if owner is t]
+        # Ignore sustain data from the unedited score.
+        t.control_changes = [c for c in t.control_changes if c.number != 64]
 
 def evaluate(midi, request):
     seconds = float(request["seconds"])
@@ -102,7 +106,7 @@ def evaluate(midi, request):
     balance_penalty = max(0.0, dominant - .65) if len(counts) > 1 else 0.0
     density_ratio = density / profile["density"]
     concerns = []
-    if request.get("mood") == "deep_sleep" and request["programs"] == [0] and density > 1.25:
+    if request.get("mood") == "deep_sleep" and request["programs"] == [0] and density > .90:
         concerns.append("excessive solo sleep note density")
     if density_ratio > 2.5 and request.get("mood") in ("deep_sleep", "peaceful_piano"):
         concerns.append("excessive note density for sleep")
