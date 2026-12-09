@@ -148,13 +148,15 @@ def recorded_pedal_ends(notes,controls,frames):
         ends.append(min(frames/SR,n.end+tail))
     return ends
 
-def render(root,bank,notes,frames,rng,pedal_controls=None):
+def render(root,bank,notes,frames,rng,pedal_controls=None,solo_sleep=False):
     root=Path(root);rows=index(str(root),bank)
     out=np.zeros((frames,2),np.float32)
     last=None
     audited=set()
     ordered=sorted(notes,key=lambda n:n.start)
     pedal_ends=(recorded_pedal_ends(ordered,pedal_controls,frames) if pedal_controls else piano_pedal_releases(ordered)) if bank=="steinway_b" else []
+    if solo_sleep and bank=="steinway_b":
+        pedal_ends=[min(n.end+.45,ordered[i+1].start+.20) if i+1<len(ordered) else n.end+.45 for i,n in enumerate(ordered)]
     next_same={};reattacks={}
     if bank=="steinway_b":
         for i in range(len(ordered)-1,-1,-1):
@@ -179,7 +181,7 @@ def render(root,bank,notes,frames,rng,pedal_controls=None):
             x=piano_pitch(path,r["id"],n.pitch,r["measured_midi"])
             # Preserve the recorded decay, with a register-dependent release.
             # Shorten same-key tails at a reattack rather than stacking voices.
-            release=.35 if pedal_controls else (1.45 if n.pitch<60 else 1.15)
+            release=.45 if solo_sleep else (.35 if pedal_controls else (1.45 if n.pitch<60 else 1.15))
             end=min(frames,start+len(x),round(pedal_ends[i]*SR))
             if i in reattacks:end=min(end,round((reattacks[i]+.06)*SR))
             length=end-start
@@ -198,6 +200,7 @@ def render(root,bank,notes,frames,rng,pedal_controls=None):
         # Soft piano attacks follow the requested playing velocity, while
         # retaining the recorded hammer transient rather than synthesizing it.
         attack=(.012+.018*max(0.,min(1.,(48-n.velocity)/24))) if bank=="steinway_b" else (.09 if sustained else .008)
+        if solo_sleep and bank=="steinway_b":attack=.003
         a=min(length//2,int(attack*SR))
         b=min(length//2,int(release*SR))
         if a:y[:a]*=(.5-.5*np.cos(np.linspace(0,np.pi,a)))[:,None]
