@@ -46,29 +46,47 @@ def phrase_repetition(tracks, seconds):
             "method":"quantised program/pitch/onset recurrence"}
 
 def shape_sleep(midi, request):
-    """Sparse performance edit of neural notes; no invented pitches."""
+    """Preserve neural harmony and timing; tame dynamics and same-key stacking."""
     if request.get("mood") != "deep_sleep" or request["programs"] != [0]:
         return
     tracks = [t for t in midi.instruments if not t.is_drum and t.program == 0]
-    ordered = sorted(((n,t) for t in tracks for n in t.notes),
-                     key=lambda pair:(pair[0].start, -pair[0].pitch))
+    notes = sorted([n for t in tracks for n in t.notes], key=lambda n:(n.start,n.pitch))
+    if not notes:
+        return
+    center = statistics.median(n.velocity for n in notes)
+    groups = []
+    for n in notes:
+        if not groups or n.start-groups[-1][0].start > .055:
+            groups.append([])
+        groups[-1].append(n)
+    # Keep harmony, bass and melodic top voice. Remove only duplicate attacks.
     kept = []
-    last = -10.
-    for n,t in ordered:
-        if n.start-last < 1.2:
-            continue
-        n.velocity = max(30, min(45, round(37+(n.velocity-64)*.22)))
-        n.end = min(n.end, n.start+1.5)
-        if n.end <= n.start:
-            continue
-        kept.append((n,t))
-        last = n.start
-    for (n,t),(following,_) in zip(kept,kept[1:]):
-        n.end = min(n.end, following.start-.15)
+    for group in groups:
+        unique = {}
+        for n in group:
+            if n.pitch not in unique or n.velocity > unique[n.pitch].velocity:
+                unique[n.pitch] = n
+        voicing = sorted(unique.values(), key=lambda n:n.pitch)
+        if len(voicing)>5:
+            voicing = voicing[:1]+sorted(voicing[1:-1],key=lambda n:n.velocity,reverse=True)[:3]+voicing[-1:]
+        top = max(n.pitch for n in voicing)
+        for n in voicing:
+            emphasis = 4 if n.pitch==top else -3
+            n.velocity = max(28,min(62,round(43+.45*(n.velocity-center)+emphasis)))
+            n.end = min(n.end,n.start+3.5)
+            kept.append(n)
+    # End a previous key before its next attack; different pitches may overlap.
+    last = {}
+    for n in sorted(kept,key=lambda n:n.start):
+        previous = last.get(n.pitch)
+        if previous is not None and previous.end>n.start:
+            previous.end = n.start
+        last[n.pitch] = n
+    tracks[0].notes = [n for n in kept if n.end>n.start+.005]
+    for t in tracks[1:]:
+        t.notes=[]
     for t in tracks:
-        t.notes = [n for n,owner in kept if owner is t]
-        # Ignore sustain data from the unedited score.
-        t.control_changes = [c for c in t.control_changes if c.number != 64]
+        t.control_changes=[c for c in t.control_changes if c.number!=64]
 
 def evaluate(midi, request):
     seconds = float(request["seconds"])
@@ -106,12 +124,15 @@ def evaluate(midi, request):
     balance_penalty = max(0.0, dominant - .65) if len(counts) > 1 else 0.0
     density_ratio = density / profile["density"]
     concerns = []
-    if request.get("mood") == "deep_sleep" and request["programs"] == [0] and density > .90:
+    if request.get("mood") == "deep_sleep" and request["programs"] == [0] and density > 3.5:
         concerns.append("excessive solo sleep note density")
     if density_ratio > 2.5 and request.get("mood") in ("deep_sleep", "peaceful_piano"):
         concerns.append("excessive note density for sleep")
     if len(counts) > 1 and dominant > .85:
         concerns.append("one instrument dominates note activity")
+    if request.get("mood") == "deep_sleep" and request["programs"] == [0]:
+        if len({n.pitch for n in notes}) < 5: concerns.append("insufficient melodic variety")
+        if gap > 6: concerns.append("extended score gap")
     recurrence = phrase_repetition(tracks, seconds)
     if seconds >= 30 and recurrence["max_match"] >= .80:
         concerns.append("excessive repeated multi-instrument note pattern")
