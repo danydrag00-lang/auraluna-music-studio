@@ -66,6 +66,16 @@ job=ROOT/"jobs"/job_id; job.mkdir(parents=True,exist_ok=True)
 manifest=job/"job.json"
 config={"quality_revision":47,"mastering":a.mastering,"seed_variation":a.seed_variation,"seed":creative_seed,"aac_mode":a.aac_mode,"tuning":a.tuning,"nature_layers":a.nature_layers,"composition":a.composition,"engine":a.engine,"preset":a.preset,"seconds":a.seconds,"format":a.format,"variations":a.variations}
 if a.bpm is not None:config['bpm']=a.bpm
+# Optional local performer; absent by default to preserve current production.
+pianist=None
+provider_path=os.environ.get("AURALUNA_PIANIST_PROVIDER")
+performer_manifest=os.environ.get("AURALUNA_PIANIST_MANIFEST")
+if provider_path or performer_manifest:
+    if not provider_path or not performer_manifest or a.engine!="trained" or a.instruments!="steinway_b":
+        p.error("External pianist requires both local files and trained solo Steinway")
+    from piano_provider import configuration
+    pianist=configuration(provider_path,performer_manifest,a.preset)
+    config["pianist"]={k:pianist[k] for k in ("style","manifest_sha256","checkpoint_sha256","provider_sha256")}
 ai_score=json.loads(os.environ['AURALUNA_AI_SCORE']) if 'AURALUNA_AI_SCORE' in os.environ else None
 if ai_score is not None:config['ai_score']=ai_score
 if gains or a.instruments is not None or a.nature is not None:config.update(gains=gains,instruments=a.instruments,nature=a.nature)
@@ -234,6 +244,7 @@ for v in range(1,a.variations+1):
             elif a.engine in ("fast","studio","trained") and STYLE_PROFILES[a.preset][0] is not None:env["AURALUNA_BPM"]=str(STYLE_PROFILES[a.preset][0])
             if editable and count==1:env["AURALUNA_STEMS"]="1"
             env.pop("AURALUNA_QUALITY_REVISION",None)
+            env.pop("AURALUNA_PRESERVE_PIANO_EXPRESSION",None)
             for attempt in range(3):
                 env["AURALUNA_PERFORMANCE_SEED"]=str(seed_for(musical_v,i,attempt,"performance"))
                 try:
@@ -248,7 +259,8 @@ for v in range(1,a.variations+1):
                     else:
                         run([sys.executable,str(HERE/"compose_preview.py"),"--mood",mood,"--seconds",str(section_seconds),"--midi-only","--engine",a.engine],folder/"compose.log",env)
                         midi=max((isolated/"productions").rglob("arrangement.mid"),key=lambda p:p.stat().st_mtime)
-                    # Hash note content, not MIDI file metadata.
+                    # Hash the composed score before expressive timing changes.
+                    pianist_report=None
                     import pretty_midi
                     m=pretty_midi.PrettyMIDI(str(midi))
                     signature=hashlib.sha256(json.dumps(sorted((n.pitch,round(n.start,2),round(n.end,2)) for t in m.instruments for n in t.notes)).encode()).hexdigest()
@@ -261,6 +273,13 @@ for v in range(1,a.variations+1):
                         print(f"Variation {v}: retrying similar section ({maximum:.2f})",flush=True)
                         env["AURALUNA_MOTIF_SEED"]=str(seed_for(musical_v,i,attempt+1,"motif"))
                         continue
+                    if pianist is not None:
+                        from piano_provider import perform
+                        performed_midi=midi.with_name("performed.mid")
+                        performed_midi.unlink(missing_ok=True)
+                        pianist_report=perform(pianist,midi,performed_midi,section_seconds,seed_for(musical_v,i,attempt,"pianist")%2**31)
+                        midi=performed_midi
+                        env["AURALUNA_PRESERVE_PIANO_EXPRESSION"]="1"
                     run([sys.executable,str(HERE/"arrange.py"),"--root",str(isolated),"--midi",str(midi),"--mood",mood,"--seconds",str(section_seconds),"--instruments",instruments,"--nature","none","--section","--gains",json.dumps(gains)],folder/"arrange.log",env)
                     ensemble=midi.parent/"ensemble"
                     section_report=json.loads((ensemble/"report.json").read_text())
@@ -349,6 +368,7 @@ for v in range(1,a.variations+1):
                         review["plan_alignment"]={"tonic_midi":ai_score["tonic"],"mode":ai_score["mode"],"out_of_scale_duration_fraction":outside/max(duration,1e-9) if events else None,"requested_instruments":sorted(expected),"rendered_instruments":sorted(rendered),"tempo_bpm":a.bpm,"scope":"MIDI pitch classes and renderer manifest; not acoustic pitch or natural-language interpretation"}
                         if mood=="deep_sleep" and events and outside/max(duration,1e-9)>.15:concerns.append("excessive off-scale note duration")
                     if a.engine=="trained":review["trained_candidate_selection"]=trained_report
+                    if pianist_report is not None:review["external_pianist"]=pianist_report
                     review["concerns"]=concerns
                     review["producer_revision"]={"attempt":attempt+1,"maximum_attempts":3,"previous_feedback":json.loads(env.get("AURALUNA_PRODUCER_CONCERNS","[]")),"subjective_listening_verified":False}
                     if concerns and attempt<2:
