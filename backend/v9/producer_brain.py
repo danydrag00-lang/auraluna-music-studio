@@ -173,7 +173,11 @@ def produce(request, output, provider, candidates=3, timeout=300):
             brief["sampling"] = dict(temperature=temperature, top_p=top_p, top_k=top_k)
             input_path.write_text(json.dumps(brief))
             try:
-                subprocess.run([sys.executable,str(provider),str(input_path),str(path)],check=True,timeout=timeout)
+                if provider.name=="skytnt_provider.py" and __import__("os").environ.get("AURALUNA_LOCAL_REUSE")=="1":
+                    from skytnt_provider import generate
+                    generate(input_path,path)
+                else:
+                    subprocess.run([sys.executable,str(provider),str(input_path),str(path)],check=True,timeout=timeout)
                 midi = pretty_midi.PrettyMIDI(str(path))
                 original_report = evaluate(midi, brief)
                 shape_sleep(midi, brief)
@@ -188,6 +192,9 @@ def produce(request, output, provider, candidates=3, timeout=300):
                 reports.append(report)
                 if report["eligible"] and (winner is None or report["score"]>winner[0]):
                     winner = (report["score"],path,index)
+                    # Local fast path only accepts a strong candidate after all existing MIDI gates.
+                    if __import__("os").environ.get("AURALUNA_LOCAL_REUSE")=="1" and report["score"]>=90:
+                        break
             except (ValueError,OSError,RuntimeError,subprocess.SubprocessError) as exc:
                 reports.append({"candidate":index,"seed":brief["seed"],"sampling":brief["sampling"],"error":str(exc)})
         if winner is None:
