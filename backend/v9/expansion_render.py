@@ -99,9 +99,13 @@ def piano_prepared(path,digest):
     return x
 
 @lru_cache(maxsize=24)
-def piano_pitch(path,digest,pitch,measured):
+def piano_pitch(path,digest,pitch,measured,dry=False):
     from fractions import Fraction
-    x=piano_prepared(path,digest)
+    if dry:
+        # Keep measured acoustic tone; avoid a second spectral restoration pass.
+        x=read(path,digest)
+    else:
+        x=piano_prepared(path,digest)
     ratio=2**((pitch-measured)/12)
     # Avoid unnecessary filtering for negligible tuning correction.
     if abs(pitch-measured)<.01:return x
@@ -179,12 +183,12 @@ def render(root,bank,notes,frames,rng,pedal_controls=None,solo_sleep=False):
         sustained=bank in ("flute","cello")
         release=.65 if sustained else .8
         if bank=="steinway_b":
-            x=piano_pitch(path,r["id"],n.pitch,r["measured_midi"])
+            x=piano_pitch(path,r["id"],n.pitch,r["measured_midi"],dry=solo_sleep)
             # Preserve the recorded decay, with a register-dependent release.
             # Shorten same-key tails at a reattack rather than stacking voices.
             release=.35 if pedal_controls is not None else ((.75 if n.pitch<60 else .55) if solo_sleep else (1.45 if n.pitch<60 else 1.15))
             end=min(frames,start+len(x),round(pedal_ends[i]*SR))
-            if i in reattacks:end=min(end,round((reattacks[i]+.06)*SR))
+            if i in reattacks:end=min(end,round((reattacks[i]+(.02 if solo_sleep else .06))*SR))
             length=end-start
             if length<=0:continue
             y=x[:length].copy()
