@@ -85,8 +85,10 @@ if a.nature is not None:nature=a.nature
 if a.engine=="trained":
     from trained_instruments import PROGRAMS
     chosen=(instruments or "").split(",")
-    if not instruments or any(n not in PROGRAMS for n in chosen) or len({PROGRAMS[n] for n in chosen})!=len(chosen) or a.seconds>120 or a.variations!=1:
-        p.error("Trained beta requires distinct pitched instruments, one variation, maximum 120 seconds")
+    if not instruments or any(n not in PROGRAMS for n in chosen) or len({PROGRAMS[n] for n in chosen})!=len(chosen) or a.seconds>3600 or a.variations!=1:
+        p.error("Trained beta requires distinct pitched instruments, one variation, maximum 3600 seconds")
+    if a.seconds>120 and (chosen!=["steinway_b"] or a.preset!="deep_sleep" or a.format!="m4a" or a.aac_mode!="balanced"):
+        p.error("Long trained beta requires solo Steinway deep sleep and balanced M4A")
 layers=json.loads(a.nature_layers) if a.nature_layers is not None else ({nature:0} if nature!="none" else {})
 if not isinstance(layers,dict) or any(k not in {"rain","river","ocean","forest"} or type(v) not in (int,float) or not math.isfinite(v) or not -30<=v<=6 for k,v in layers.items()):p.error("Invalid nature mixer")
 if not mood and not layers:p.error("Select at least one sound source")
