@@ -1,0 +1,17 @@
+name: Local regression
+on:
+  push:
+    paths:
+      - 'backend/v9/**'
+      - '.github/workflows/local-regression.yml'
+  workflow_dispatch:
+jobs:
+  regression:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m compileall -q backend/v9
+      - run: python backend/v9/test_local_regression.py -v
