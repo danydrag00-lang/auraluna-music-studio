@@ -20,6 +20,31 @@ PROFILES = {
     "study_focus": {"density": 4.0, "velocity": 65, "gap": 5.0},
 }
 
+def phrase_repetition(tracks, seconds):
+    """Compare pitch, program and onset patterns at plausible phrase lags.
+    Quantise to 125 ms. Ignore silence.
+    This is an engineering proxy, not a judgement of artistic originality.
+    """
+    from collections import Counter
+    events = Counter((t.program, n.pitch, round(n.start*8))
+                     for t in tracks for n in t.notes)
+    best = 0.0
+    best_lag = None
+    for lag in range(16, min(256, int(seconds*8/3))+1):
+        earlier = Counter({(p,k,b):v for (p,k,b),v in events.items()
+                           if b < seconds*8-lag})
+        later = Counter({(p,k,b-lag):v for (p,k,b),v in events.items()
+                         if b >= lag})
+        denom = max(sum(earlier.values()), sum(later.values()))
+        if denom < 24:
+            continue
+        matched = sum((earlier & later).values())
+        score = matched/denom
+        if score > best:
+            best, best_lag = score, lag/8
+    return {"max_match":best,"lag_seconds":best_lag,
+            "method":"quantised program/pitch/onset recurrence"}
+
 def evaluate(midi, request):
     seconds = float(request["seconds"])
     profile = PROFILES.get(request.get("mood"), PROFILES["luxury_spa"])
@@ -60,7 +85,11 @@ def evaluate(midi, request):
         concerns.append("excessive note density for sleep")
     if len(counts) > 1 and dominant > .85:
         concerns.append("one instrument dominates note activity")
+    recurrence = phrase_repetition(tracks, seconds)
+    if seconds >= 30 and recurrence["max_match"] >= .80:
+        concerns.append("excessive repeated multi-instrument note pattern")
     penalties = {
+        "phrase_repetition": max(0., (recurrence["max_match"]-.35)/.65),
         "instrument_activity": balance_penalty,
         "density": min(1.0,abs(math.log(max(density,.01)/profile["density"]))/2),
         "loud_touch": max(0,velocity-profile["velocity"])/80,
@@ -73,7 +102,7 @@ def evaluate(midi, request):
     return {"score":round(score,3),"penalties":penalties,"density":density,
             "mean_velocity":velocity,"coverage":covered/seconds,
             "longest_gap":gap,"instrument_note_counts":counts,"instrument_note_shares":shares,
-            "concerns":concerns,"eligible":not concerns,"artistic_approval":False}
+            "phrase_repetition":recurrence,"concerns":concerns,"eligible":not concerns,"artistic_approval":False}
 
 def produce(request, output, provider, candidates=3, timeout=300):
     import pretty_midi
