@@ -64,7 +64,7 @@ def seed_for(*parts):return int(hashlib.sha256(":".join(map(str,(creative_seed,*
 if not job_id.isalnum():p.error("Job ID must be alphanumeric")
 job=ROOT/"jobs"/job_id; job.mkdir(parents=True,exist_ok=True)
 manifest=job/"job.json"
-config={"quality_revision":51,"mastering":a.mastering,"seed_variation":a.seed_variation,"seed":creative_seed,"aac_mode":a.aac_mode,"tuning":a.tuning,"nature_layers":a.nature_layers,"composition":a.composition,"engine":a.engine,"preset":a.preset,"seconds":a.seconds,"format":a.format,"variations":a.variations}
+config={"quality_revision":52,"mastering":a.mastering,"seed_variation":a.seed_variation,"seed":creative_seed,"aac_mode":a.aac_mode,"tuning":a.tuning,"nature_layers":a.nature_layers,"composition":a.composition,"engine":a.engine,"preset":a.preset,"seconds":a.seconds,"format":a.format,"variations":a.variations}
 if a.bpm is not None:config['bpm']=a.bpm
 # Optional local performer; absent by default to preserve current production.
 pianist=None
@@ -476,6 +476,7 @@ for v in range(1,a.variations+1):
         eq_bands=[]
         for name,lo,hi,threshold,max_cut in [
             ("sub_bass",20,80,.45,2.0),
+            *(([("piano_bass_warmth",80,180,.32,1.5)]) if a.engine=="trained" and a.preset=="deep_sleep" and a.mastering=="sleep" and a.instruments=="steinway_b" else []),
             ("low_mid",180,550,.34 if a.mastering=="sleep" else .45,4.5 if a.mastering=="sleep" else 3.0),
             ("presence",2500,5500,.32,1.5),
             ("high",6500,14000,.18,1.5)]:
