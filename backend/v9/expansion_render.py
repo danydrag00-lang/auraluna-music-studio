@@ -154,8 +154,8 @@ def render(root,bank,notes,frames,rng,pedal_controls=None,solo_sleep=False):
     last=None
     audited=set()
     ordered=sorted(notes,key=lambda n:n.start)
-    pedal_ends=(recorded_pedal_ends(ordered,pedal_controls,frames) if pedal_controls else piano_pedal_releases(ordered)) if bank=="steinway_b" else []
-    if solo_sleep and bank=="steinway_b":
+    pedal_ends=(recorded_pedal_ends(ordered,pedal_controls,frames) if pedal_controls is not None else piano_pedal_releases(ordered)) if bank=="steinway_b" else []
+    if solo_sleep and bank=="steinway_b" and pedal_controls is None:
         # Do not truncate a chord at the next simultaneous attack.
         pedal_ends=[min(frames/SR,n.end+(.75 if n.pitch<60 else .55)) for n in ordered]
     next_same={};reattacks={}
@@ -182,7 +182,7 @@ def render(root,bank,notes,frames,rng,pedal_controls=None,solo_sleep=False):
             x=piano_pitch(path,r["id"],n.pitch,r["measured_midi"])
             # Preserve the recorded decay, with a register-dependent release.
             # Shorten same-key tails at a reattack rather than stacking voices.
-            release=(.75 if n.pitch<60 else .55) if solo_sleep else (.35 if pedal_controls else (1.45 if n.pitch<60 else 1.15))
+            release=.35 if pedal_controls is not None else ((.75 if n.pitch<60 else .55) if solo_sleep else (1.45 if n.pitch<60 else 1.15))
             end=min(frames,start+len(x),round(pedal_ends[i]*SR))
             if i in reattacks:end=min(end,round((reattacks[i]+.06)*SR))
             length=end-start
