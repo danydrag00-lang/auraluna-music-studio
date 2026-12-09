@@ -2,7 +2,12 @@ const $=id=>document.getElementById(id);
 function refresh(){
  const seconds=Number($("neural-seconds").value);
  const format=$("neural-format").value;
- if(![30,60,120].includes(seconds)||!["m4a","wav","flac"].includes(format))return;
+ if(![30,60,120,1800,3600].includes(seconds)||!["m4a","wav","flac"].includes(format))return;
+ const long=seconds>120;
+ if(long && format!=="m4a"){$("neural-format").value="m4a";return refresh();}
+ $("neural-format").disabled=long;
+ $("neural-status").textContent=long?"Experimental long neural production. CPU inference may take hours; resume using the same job ID. No repeated audio loop.":"Run in your initialized Kaggle notebook.";
+ const job="neural"+seconds+"sleep"+Date.now().toString(36);
  $("neural-code").value=`import os, sys, base64, subprocess
 from pathlib import Path
 from kaggle_secrets import UserSecretsClient
@@ -23,17 +28,24 @@ finally:
 for name in ["models","instruments","nature","licenses","jobs","productions"]:
     (root/name).mkdir(parents=True,exist_ok=True)
 os.environ.update(AURALUNA_ROOT=str(root),AURALUNA_EXPANSION=str(assets),AURALUNA_ACOUSTIC_V2=str(assets),AURALUNA_SKYTNT_SOURCE=str(source),AURALUNA_SKYTNT_WEIGHTS=str(weights))
-previous=set(root.rglob("completed.json"))
-subprocess.run([sys.executable,str(repo/"backend/v9/test_trained_pipeline.py"),"--root",str(root),"--source",str(source),"--weights",str(weights),"--expansion",str(assets),"--seconds","\${seconds}","--instruments","steinway_b","--preset","deep_sleep","--format","\${format}"],check=True)
 import json
-for report in sorted(set(root.rglob("completed.json"))-previous):
+job="${job}"
+# Keep this ID unchanged when resuming an interrupted production.
+folder=root/"jobs"/job/"variation_1"
+print("JOB ID:",job,flush=True)
+subprocess.run([sys.executable,str(repo/"backend/v9/produce.py"),"--engine","trained","--preset","deep_sleep","--instruments","steinway_b","--nature","none","--seconds","${seconds}","--format","${format}","--aac-mode","balanced","--mastering","sleep","--max-sections","70","--job",job],check=True)
+report=folder/"completed.json"
+if not report.exists():
+    print("Not complete. Rerun this same cell to resume.")
+else:
     data=json.loads(report.read_text())
-    if data.get("engine")!="trained": continue
-    music=report.parent/data["file"]
+    assert data["quality"]["release_verification"]["status"]=="verified"
+    music=folder/data["file"]
     display(FileLink(str(music)))
     display(FileLink(str(report)))
-    display(Audio(filename=str(music),normalize=False))
-`.replaceAll("\\${seconds}",String(seconds)).replaceAll("\\${format}",format);
+    if ${seconds}<=120:
+        display(Audio(filename=str(music),normalize=False))
+`;
 }
 $("neural-seconds").addEventListener("change",refresh);
 $("neural-format").addEventListener("change",refresh);
