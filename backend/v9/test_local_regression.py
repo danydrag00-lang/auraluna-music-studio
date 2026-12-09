@@ -4,6 +4,28 @@ from producer_brain import shape_sleep, evaluate
 from request import normalize, command
 
 class Regression(unittest.TestCase):
+    def test_compact_neural_density_recovery(self):
+        from producer_brain import compact_sleep_phrase
+        notes=[]
+        chords=[[48,60,64],[50,62,65],[43,59,67],[45,60,64],[41,57,65]]
+        for i in range(126):
+            for pitch in chords[(i//5+i//13)%len(chords)]:
+                notes.append(NS(pitch=pitch,start=i*.28,end=i*.28+.26,velocity=42))
+        midi=NS(instruments=[NS(program=0,is_drum=False,notes=notes,control_changes=[])])
+        req=dict(mood="deep_sleep",programs=[0],seconds=59)
+        recovered=compact_sleep_phrase(midi,req)
+        self.assertIsNotNone(recovered)
+        phrase,report=recovered
+        self.assertTrue(report["eligible"])
+        self.assertLessEqual(report["density"],3.5)
+        self.assertEqual(len(notes),378)
+        self.assertEqual(len(phrase.instruments[0].notes)%3,0)
+        self.assertGreater(max(n.end for n in phrase.instruments[0].notes),57.5)
+    def test_compact_recovery_rejects_unusable_phrase(self):
+        from producer_brain import compact_sleep_phrase
+        midi=NS(instruments=[NS(program=0,is_drum=False,notes=[NS(pitch=60,start=0.,end=1.,velocity=40)],control_changes=[])])
+        self.assertIsNone(compact_sleep_phrase(midi,dict(mood="deep_sleep",programs=[0],seconds=59)))
+
     def test_trained_tempo(self):
         r=normalize(dict(engine="trained",preset="deep_sleep",bpm=44,instruments=["steinway_b"],nature="none",seconds=30,format="m4a",aac_mode="balanced",mastering="sleep",variations=1,job="regression"))
         self.assertEqual(r["bpm"],44)
