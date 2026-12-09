@@ -40,13 +40,18 @@ def main():
     for i, (channel, program) in enumerate(zip(channels, programs)):
         prompt.append(tok.event2tokens(["patch_change", 0, 0, i+1, channel, program]))
     rows = list(prompt)
-    generator = torch.Generator(device=device).manual_seed(int(request.get("seed", 0)))
+    seed = int(request.get("seed", 0)) % (2**31)
+    torch.manual_seed(seed)
+    np.random.seed(seed)
+    # The pinned upstream API was verified in Kaggle without a generator kwarg.
+    event_budget = int(request.get("event_budget", max(128, int(seconds*12))))
+    if not 32 <= event_budget <= 4000:
+        raise ValueError("Invalid event budget")
     with torch.inference_mode():
         for token in upstream.generate(np.asarray(prompt, dtype=np.int64),
-                batch_size=1, max_len=min(4096, len(prompt)+max(256,int(seconds*20))),
+                batch_size=1, max_len=min(4096, len(prompt)+event_budget),
                 temp=.85, top_p=.95, top_k=32, disable_patch_change=True,
-                disable_channels=[c for c in range(16) if c not in channels],
-                generator=generator):
+                disable_channels=[c for c in range(16) if c not in channels]):
             rows.append(token[0].tolist())
     raw = output_path.with_suffix(".raw.mid")
     try:
@@ -57,7 +62,7 @@ def main():
             for note in track.notes:
                 note.end = min(note.end, seconds)
         midi.instruments = [t for t in midi.instruments if t.notes and not t.is_drum]
-        if midi.get_end_time() < seconds*.65:
+        if midi.get_end_time() < seconds*.8:
             raise RuntimeError("Model ended too early; reject rather than loop")
         if {t.program for t in midi.instruments} != set(programs):
             raise RuntimeError("Model did not produce all requested instruments")
