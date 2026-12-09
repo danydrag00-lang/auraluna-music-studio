@@ -108,7 +108,7 @@ def piano_pitch(path,digest,pitch,measured,dry=False):
         x=piano_prepared(path,digest)
     ratio=2**((pitch-measured)/12)
     # Avoid unnecessary filtering for negligible tuning correction.
-    if abs(pitch-measured)<.01:return x
+    if abs(pitch-measured)<(.15 if dry else .01):return x
     f=Fraction(1/ratio).limit_denominator(1000)
     return resample_poly(x,f.numerator,f.denominator,axis=0).astype(np.float32)
 
@@ -161,7 +161,8 @@ def render(root,bank,notes,frames,rng,pedal_controls=None,solo_sleep=False):
     pedal_ends=(recorded_pedal_ends(ordered,pedal_controls,frames) if pedal_controls is not None else piano_pedal_releases(ordered)) if bank=="steinway_b" else []
     if solo_sleep and bank=="steinway_b" and pedal_controls is None:
         # Do not truncate a chord at the next simultaneous attack.
-        pedal_ends=[min(frames/SR,n.end+(.75 if n.pitch<60 else .55)) for n in ordered]
+        harmonic_ends=piano_pedal_releases(ordered)
+        pedal_ends=[min(frames/SR,harmonic_ends[i],n.end+(.65 if n.pitch<60 else .45)) for i,n in enumerate(ordered)]
     next_same={};reattacks={}
     if bank=="steinway_b":
         for i in range(len(ordered)-1,-1,-1):
@@ -172,7 +173,16 @@ def render(root,bank,notes,frames,rng,pedal_controls=None,solo_sleep=False):
         if not 0<=n.start<n.end or not 1<=n.velocity<=127:raise ValueError("Invalid note")
         eligible=[r for r in rows if abs(r["midi"]-n.pitch)<=3]
         if not eligible:raise RuntimeError("No verified recording within three semitones: "+bank+" "+str(n.pitch))
-        r=min(eligible,key=lambda r:(abs(r["midi"]-n.pitch),abs(dynamic(r)-n.velocity),r["id"]==last,r["id"]))
+        if solo_sleep and bank=="steinway_b":
+            # Screen the nearest recorded pitches for clipping, DC and stationary noise.
+            nearest=min(abs(r["midi"]-n.pitch) for r in eligible)
+            pool=[r for r in eligible if abs(r["midi"]-n.pitch)==nearest]
+            def rank(r):
+                d=sample_diagnostics(str(bank_directory(root,bank)/r["path"]),r["id"])
+                return (d["near_full_scale_fraction"]>.0001 or d["dc_offset"]>.01, d["terminal_noise_candidate"],abs(dynamic(r)-n.velocity),abs(r["measured_midi"]-n.pitch),r["id"]==last,r["id"])
+            r=min(pool,key=rank)
+            if rank(r)[0]:raise RuntimeError("No clean nearest-pitch piano sample")
+        else:r=min(eligible,key=lambda r:(abs(r["midi"]-n.pitch),abs(dynamic(r)-n.velocity),r["id"]==last,r["id"]))
         last=r["id"]
         path=str(bank_directory(root,bank)/r["path"])
         start=round(n.start*SR)
@@ -205,7 +215,7 @@ def render(root,bank,notes,frames,rng,pedal_controls=None,solo_sleep=False):
         # Soft piano attacks follow the requested playing velocity, while
         # retaining the recorded hammer transient rather than synthesizing it.
         attack=(.012+.018*max(0.,min(1.,(48-n.velocity)/24))) if bank=="steinway_b" else (.09 if sustained else .008)
-        if solo_sleep and bank=="steinway_b":attack=.003
+        if solo_sleep and bank=="steinway_b":attack=.008+.010*max(0.,min(1.,(48-n.velocity)/24))
         a=min(length//2,int(attack*SR))
         b=min(length//2,int(release*SR))
         if a:y[:a]*=(.5-.5*np.cos(np.linspace(0,np.pi,a)))[:,None]
