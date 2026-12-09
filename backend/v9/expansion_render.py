@@ -1,10 +1,10 @@
 """Playback of measured expansion recordings; explicit opt-in, no synthetic fallback."""
-import hashlib,json,math
+import hashlib,json,math,os
 from functools import lru_cache
 from pathlib import Path
 import numpy as np
 import soundfile as sf
-from scipy.signal import resample_poly
+from scipy.signal import resample_poly, butter, sosfilt
 
 SR=48000
 BANKS={"steinway_b":"NoSus","concert_harp":None,"flute":"susNV","cello":"susvib"}
@@ -157,6 +157,7 @@ def render(root,bank,notes,frames,rng,pedal_controls=None,solo_sleep=False):
     out=np.zeros((frames,2),np.float32)
     last=None
     audited=set()
+    gentle=solo_sleep and bank=="steinway_b" and os.environ.get("AURALUNA_SLEEP_TOUCH")=="gentle"
     ordered=sorted(notes,key=lambda n:n.start)
     pedal_ends=(recorded_pedal_ends(ordered,pedal_controls,frames) if pedal_controls is not None else piano_pedal_releases(ordered)) if bank=="steinway_b" else []
     if solo_sleep and bank=="steinway_b" and pedal_controls is None:
@@ -179,7 +180,7 @@ def render(root,bank,notes,frames,rng,pedal_controls=None,solo_sleep=False):
             pool=[r for r in eligible if abs(r["midi"]-n.pitch)==nearest]
             def rank(r):
                 d=sample_diagnostics(str(bank_directory(root,bank)/r["path"]),r["id"])
-                return (d["near_full_scale_fraction"]>.0001 or d["dc_offset"]>.01, d["terminal_noise_candidate"],abs(dynamic(r)-n.velocity),abs(r["measured_midi"]-n.pitch),r["id"]==last,r["id"])
+                return (d["near_full_scale_fraction"]>.0001 or d["dc_offset"]>.01, d["terminal_noise_candidate"],abs(dynamic(r)-(min(n.velocity,32) if gentle else n.velocity)),abs(r["measured_midi"]-n.pitch),r["id"]==last,r["id"])
             r=min(pool,key=rank)
             if rank(r)[0]:raise RuntimeError("No clean nearest-pitch piano sample")
         else:r=min(eligible,key=lambda r:(abs(r["midi"]-n.pitch),abs(dynamic(r)-n.velocity),r["id"]==last,r["id"]))
@@ -216,6 +217,11 @@ def render(root,bank,notes,frames,rng,pedal_controls=None,solo_sleep=False):
         # retaining the recorded hammer transient rather than synthesizing it.
         attack=(.012+.018*max(0.,min(1.,(48-n.velocity)/24))) if bank=="steinway_b" else (.09 if sustained else .008)
         if solo_sleep and bank=="steinway_b":attack=.008+.010*max(0.,min(1.,(48-n.velocity)/24))
+        if gentle:
+            # A small high-frequency trim, not a simulated felt instrument.
+            upper=sosfilt(butter(1,2600,fs=SR,btype="highpass",output="sos"),y,axis=0)
+            y=(y-(1-10**(-2/20))*upper).astype(np.float32)
+            attack=.018+.008*max(0.,min(1.,(48-n.velocity)/24))
         a=min(length//2,int(attack*SR))
         b=min(length//2,int(release*SR))
         if a:y[:a]*=(.5-.5*np.cos(np.linspace(0,np.pi,a)))[:,None]
