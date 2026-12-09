@@ -64,12 +64,31 @@ def generate(request_path, output_path):
     if not .5 <= temperature <= 1.4 or not .8 <= top_p <= 1 or not 8 <= top_k <= 128:
         raise ValueError("Invalid sampling settings")
     print(f"Neural sampling: temperature={temperature}, top_p={top_p}, top_k={top_k}", flush=True)
+    early_stop=os.environ.get("AURALUNA_LOCAL_REUSE")=="1" and request.get("mood")=="deep_sleep" and programs==[0]
+    generated=0
     with torch.inference_mode():
-        for token in upstream.generate(np.asarray(prompt, dtype=np.int64),
+        stream=upstream.generate(np.asarray(prompt, dtype=np.int64),
                 batch_size=1, max_len=min(4096, len(prompt)+event_budget),
                 temp=temperature, top_p=top_p, top_k=top_k, disable_patch_change=True,
-                disable_channels=[c for c in range(16) if c not in channels]):
-            rows.append(token[0].tolist())
+                disable_channels=[c for c in range(16) if c not in channels])
+        try:
+            for token in stream:
+                rows.append(token[0].tolist())
+                generated+=1
+                # Decode occasional prefixes to measure actual score time, rather than
+                # assuming event count equals duration. Stop only beyond the crop point.
+                if early_stop and generated>=128 and generated%64==0:
+                    import io
+                    try:
+                        preview=pretty_midi.PrettyMIDI(io.BytesIO(MIDI.score2midi(tok.detokenize(rows))))
+                        latest=max((n.start for t in preview.instruments if not t.is_drum for n in t.notes),default=0.)
+                    except (ValueError,IndexError,KeyError,EOFError,TypeError):
+                        continue
+                    if latest>=seconds+1.0:
+                        print(f"PERF duration reached: {generated}/{event_budget} events",flush=True)
+                        break
+        finally:
+            stream.close()
     raw = output_path.with_suffix(".raw.mid")
     try:
         raw.write_bytes(MIDI.score2midi(tok.detokenize(rows)))
