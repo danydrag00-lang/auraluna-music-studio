@@ -39,7 +39,7 @@ def library_entry(job):
     try:
         report=json.loads((folder/"completed.json").read_text())
         if report["quality"]["release_verification"]["status"]!="verified" or not audio.is_file() or not audio.stat().st_size:return None
-        item=dict(job=job,seconds=report["seconds"],created=audio.stat().st_mtime,bytes=audio.stat().st_size)
+        item=dict(job=job,seconds=report["seconds"],created=audio.stat().st_mtime,bytes=audio.stat().st_size,revision=report.get("quality",{}).get("quality_revision"))
         try:
             meta=json.loads((folder/"local_metadata.json").read_text())
             item.update(prompt=meta.get("prompt",""),elapsed=meta.get("elapsed"))
@@ -49,6 +49,35 @@ def library_entry(job):
 
 def library():
     return sorted((item for folder in (ROOT/"jobs").iterdir() if folder.is_dir() and (item:=library_entry(folder.name)) is not None),key=lambda x:x["created"],reverse=True)
+
+def failure_reason(job,code):
+    folder=ROOT/"jobs"/job/"variation_1"
+    reports=sorted(folder.glob("section_*_rejected.json"),key=lambda p:p.stat().st_mtime,reverse=True)
+    for path in [folder/"quality_rejected.json",*reports]:
+        try:
+            report=json.loads(path.read_text())
+            reasons=report.get("release_verification",{}).get("failures") or report.get("concerns")
+            if reasons:return "; ".join(map(str,reasons))[:1000]
+        except (OSError,ValueError,TypeError):pass
+    try:
+        with (ROOT/"logs"/(job+".log")).open("rb") as f:
+            f.seek(max(0,f.seek(0,2)-16000))
+            lines=f.read().decode(errors="replace").splitlines()
+        for line in reversed(lines):
+            if line.startswith(("RuntimeError:","ValueError:","FileNotFoundError:","ModuleNotFoundError:")):
+                return line[:1000]
+    except OSError:pass
+    return f"Neural renderer exited ({code}). See production log."
+
+def section_progress(log):
+    latest=None
+    try:
+        with log.open(errors="replace") as stream:
+            for line in stream:
+                m=re.search(r"Variation 1: section (\d+)/(\d+) saved",line)
+                if m:latest=tuple(map(int,m.groups()))
+    except OSError:pass
+    return latest
 
 def run_job(r,prompt=""):
     global PROCESS
@@ -62,7 +91,7 @@ def run_job(r,prompt=""):
             code=PROCESS.wait()
         with LOCK:
             if STATE["state"]=="STOPPING":STATE["state"]="CANCELLED"
-            elif code:STATE.update(state="FAILED",error=f"Neural renderer exited ({code}). See production log.")
+            elif code:STATE.update(state="FAILED",error=failure_reason(r["job"],code))
             else:
                 folder=job_folder()
                 report=json.loads((folder/"completed.json").read_text())
@@ -81,12 +110,12 @@ HTML="""<!doctype html><meta charset=utf-8><meta name=viewport content="width=de
 body{background:#101014;color:#eee;font:16px system-ui;max-width:720px;margin:60px auto;padding:20px}textarea,select,button{font:inherit;border:1px solid #555;border-radius:9px;padding:12px;color:#eee;background:#202025}textarea{width:95%;min-height:100px}button{background:#a51e40;cursor:pointer;margin:12px 8px 12px 0}button:disabled{opacity:.45}pre{white-space:pre-wrap;color:#aaa;font-size:12px;max-height:220px;overflow:auto}a{color:#ff8eab}audio{width:100%}
 </style><h1>Auraluna Music Studio</h1><p>Local neural piano · 44 BPM sleep profile · Mac · no Kaggle</p><p>Experimental solo Steinway deep sleep. Prompts must describe quiet piano sleep music; other instruments and ambience are not supported in this release.</p><textarea id=p>Create peaceful deep sleep music with warm acoustic piano, soft melodies and gentle dynamics.</textarea><p><label>Duration <select id=d><option value=30>30-second test</option><option value=60>1 minute</option><option value=1800>30 minutes (experimental)</option><option value=3600>60 minutes (experimental)</option></select></label></p><button id=g>Generate Music</button><button id=c>Stop</button><p id=s>Ready</p><p id=timing aria-live="polite">Elapsed: —</p><progress id=progress max=100 value=0 style="width:100%"></progress><div id=o></div><pre id=l></pre><hr><h2>My Music Library</h2><button id=refresh>Refresh library</button><p id=library-status>Loading saved music…</p><div id=library></div><script>
 const token="__TOKEN__",q=id=>document.getElementById(id);
-async function api(path,body){let r=await fetch(path,{method:body===undefined?'GET':'POST',headers:{'Content-Type':'application/json','X-Auraluna-Token':token},...(body===undefined?{}:{body:JSON.stringify(body)})});let j=await r.json();if(!r.ok)throw Error(j.error||'Request failed');return j}
+async function api(path,body){let r=await fetch(path,{method:body===undefined?'GET':'POST',headers:{'Content-Type':'application/json','X-Auraluna-Token':token},...(body===undefined?{}:{body:JSON.stringify(body)})});let j=await r.json();if(!r.ok)throw Error(r.status===403?'Session expired. Refresh this page to reconnect.':j.error||'Request failed');return j}
 let last='';
-async function loadLibrary(){try{const j=await api('/library');q('library-status').textContent=j.items.length+' verified saved productions';const rows=j.items.map(t=>{const row=document.createElement('section');row.style.cssText='border-bottom:1px solid #444;padding:16px 0';const h=document.createElement('strong');h.textContent='Deep Sleep Piano · '+fmt(t.seconds);const detail=document.createElement('p');detail.textContent=new Date(t.created*1000).toLocaleString()+' · '+(t.bytes/1e6).toFixed(1)+' MB'+(typeof t.elapsed==='number'?' · Generated in '+fmt(t.elapsed):'');const desc=document.createElement('p');desc.textContent=t.prompt||'Previously generated music';const a=document.createElement('audio');a.controls=true;a.preload='none';a.src='/audio/'+t.job;const b=document.createElement('a');b.href=a.src;b.download='auraluna-'+t.job+'.m4a';b.textContent='Download music';row.append(h,detail,desc,a,b);return row});q('library').replaceChildren(...rows)}catch(e){q('library-status').textContent=e.message}}
+async function loadLibrary(){try{const j=await api('/library');q('library-status').textContent=j.items.length+' verified saved productions';const rows=j.items.map(t=>{const row=document.createElement('section');row.style.cssText='border-bottom:1px solid #444;padding:16px 0';const h=document.createElement('strong');h.textContent='Deep Sleep Piano · '+fmt(t.seconds);const detail=document.createElement('p');detail.textContent=new Date(t.created*1000).toLocaleString()+' · '+(t.bytes/1e6).toFixed(1)+' MB'+(typeof t.elapsed==='number'?' · Generated in '+fmt(t.elapsed):'');const desc=document.createElement('p');desc.textContent=(t.prompt||'Previously generated music')+' · ID '+t.job;const a=document.createElement('audio');a.controls=true;a.preload='none';a.src='/audio/'+t.job;const b=document.createElement('a');b.href=a.src;b.download='auraluna-'+t.job+'.m4a';b.textContent='Download music';row.append(h,detail,desc,a,b);return row});q('library').replaceChildren(...rows)}catch(e){q('library-status').textContent=e.message}}
 q('refresh').onclick=loadLibrary;
 const fmt=n=>{n=Math.max(0,Math.floor(n));return [Math.floor(n/3600),Math.floor(n%3600/60),n%60].map(x=>String(x).padStart(2,'0')).join(':')};
-async function poll(){try{let j=await api('/status');q('s').textContent=j.state+(j.error?' · '+j.error:'');q('g').disabled=['RUNNING','STOPPING'].includes(j.state);q('c').disabled=j.state!=='RUNNING';q('l').textContent=j.log||'';q('timing').textContent='Elapsed: '+(j.elapsed==null?'—':fmt(j.elapsed))+(j.totalSections?' · Sections: '+j.completedSections+'/'+j.totalSections:'')+(j.remaining!=null?' · Estimated composition remaining: '+fmt(j.remaining):j.state==='RUNNING'?' · Estimating from completed sections…':'');q('progress').value=j.state==='COMPLETE'?100:j.totalSections?Math.min(99,100*j.completedSections/j.totalSections):0;if(j.state==='COMPLETE'&&last!==j.job){last=j.job;let a=document.createElement('audio');a.controls=true;a.src='/audio/'+j.job;let b=document.createElement('a');b.href=a.src;b.download='auraluna-'+j.job+'.m4a';b.textContent='Download music';q('o').replaceChildren(a,b);await loadLibrary();}}catch(e){q('s').textContent=e.message}}
+async function poll(){try{let j=await api('/status');q('s').textContent=j.state+(j.error?' · '+j.error:'')+(j.job?' · ID '+j.job:'');q('g').disabled=['RUNNING','STOPPING'].includes(j.state);q('c').disabled=j.state!=='RUNNING';q('l').textContent=j.log||'';q('timing').textContent='Elapsed: '+(j.elapsed==null?'—':fmt(j.elapsed))+(j.totalSections?' · Sections: '+j.completedSections+'/'+j.totalSections:'')+(j.remaining!=null?' · Estimated composition remaining: '+fmt(j.remaining):j.state==='RUNNING'?(j.totalSections&&j.completedSections===j.totalSections?' · Mastering and export':' · Estimating from completed sections…'):'');q('progress').value=j.state==='COMPLETE'?100:j.totalSections?Math.min(99,100*j.completedSections/j.totalSections):0;if(j.state==='COMPLETE'&&last!==j.job){last=j.job;let a=document.createElement('audio');a.controls=true;a.src='/audio/'+j.job;let b=document.createElement('a');b.href=a.src;b.download='auraluna-'+j.job+'.m4a';b.textContent='Download music';q('o').replaceChildren(a,b);await loadLibrary();}}catch(e){q('s').textContent=e.message}}
 q('g').onclick=async()=>{q('g').disabled=true;try{await api('/generate',{prompt:q('p').value,seconds:Number(q('d').value)});q('o').replaceChildren();await poll()}catch(e){q('s').textContent=e.message;q('g').disabled=false}};
 q('c').onclick=async()=>{try{await api('/stop',{});await poll()}catch(e){q('s').textContent=e.message}};
 setInterval(poll,2500);poll();loadLibrary();
@@ -119,16 +148,9 @@ class Handler(BaseHTTPRequestHandler):
                     with log.open("rb") as f:f.seek(max(0,log.stat().st_size-6000));result["log"]=f.read().decode(errors="replace")
             if "started" in result:
                 result["elapsed"]=round(max(0,result.get("finished",time.monotonic())-result["started"]),1)
-                folder=ROOT/"jobs"/result["job"]
-                # Read all saved-section markers, including those beyond the display log tail.
-                saved=[]
-                if log.exists():
-                    with log.open(errors="replace") as stream:
-                        for line in stream:
-                            m=re.search(r"Variation 1: section (\\d+)/(\\d+) saved",line)
-                            if m:saved.append(tuple(map(int,m.groups())))
+                saved=section_progress(log)
                 if saved:
-                    completed,total=max(saved)
+                    completed,total=saved
                     result.update(completedSections=completed,totalSections=total)
                     if result["state"]=="RUNNING" and 0<completed<total:result["remaining"]=round(result["elapsed"]*(total-completed)/completed)
             return self.send_json(result)
