@@ -240,7 +240,7 @@ for v in range(1,a.variations+1):
                         from trained_instruments import PROGRAMS
                         midi=isolated/"productions"/f"candidate_{attempt}"/"arrangement.mid"
                         midi.parent.mkdir(parents=True,exist_ok=True)
-                        trained_report=choose_candidate({"programs":[PROGRAMS[n] for n in instruments.split(",")],"seconds":section_seconds,"bpm":a.bpm or STYLE_PROFILES[a.preset][0] or 60,"mood":a.preset,"seed":seed_for(musical_v,i,attempt,"trained")%2**31},midi,HERE/"skytnt_provider.py",candidates=2,timeout=900)
+                        trained_report=choose_candidate({"programs":[PROGRAMS[n] for n in instruments.split(",")],"seconds":section_seconds,"bpm":a.bpm or STYLE_PROFILES[a.preset][0] or 60,"mood":a.preset,"retry":attempt,"seed":seed_for(musical_v,i,attempt,"trained")%2**31},midi,HERE/"skytnt_provider.py",candidates=2,timeout=900)
                         env["AURALUNA_TRAINED_ENSEMBLE"]="1"
                         env["AURALUNA_TRAINED_PERFORMANCE"]="1"
                     else:
