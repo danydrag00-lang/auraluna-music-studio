@@ -86,7 +86,7 @@ def normalize(r):
     bpm=r.get("bpm")
     if bpm is not None:
         bpm=integer("bpm",bpm,30,140)
-        if engine not in ("fast","studio") or not instruments:raise ValueError("Custom BPM requires Fast or Studio instruments")
+        if engine not in ("fast","studio","trained") or not instruments:raise ValueError("Custom BPM requires Fast, Studio or Trained instruments")
         if r.get("extension") or r.get("regenerate"):raise ValueError("Custom BPM is not supported for extension or regeneration")
     return dict(bpm=bpm,mastering=mastering,seed_variation=seed_variation,seed=seed,aac_mode=aac_mode,tuning=tuning,composition=composition,engine=engine,preset=preset,instruments=instruments,nature=nature,nature_layers=layers,seconds=seconds,variations=variations,format=fmt,job=job,gains=gains)
 def command(r,budget):
