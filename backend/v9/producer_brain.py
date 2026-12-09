@@ -13,6 +13,8 @@ from pathlib import Path
 
 PROFILES = {
     "deep_sleep": {"density": 2.0, "velocity": 48, "gap": 8.0},
+    "peaceful_piano": {"density": 2.0, "velocity": 48, "gap": 8.0},
+    "meditation": {"density": 3.0, "velocity": 55, "gap": 8.0},
     "luxury_spa": {"density": 3.5, "velocity": 58, "gap": 6.0},
     "indian_meditation": {"density": 3.0, "velocity": 60, "gap": 8.0},
     "study_focus": {"density": 4.0, "velocity": 65, "gap": 5.0},
@@ -47,7 +49,19 @@ def evaluate(midi, request):
             repeated.append(sum(x==0 for x in steps)/len(steps))
     leap_fraction = sum(x>12 for x in leaps)/max(1,len(leaps))
     repeated_fraction = statistics.mean(repeated) if repeated else 0.0
+    counts = {program: sum(len(t.notes) for t in tracks if t.program == program) for program in request["programs"]}
+    shares = {program: count / len(notes) for program, count in counts.items()}
+    # Note share is not loudness; sustained accompaniment may need few notes.
+    dominant = max(shares.values())
+    balance_penalty = max(0.0, dominant - .65) if len(counts) > 1 else 0.0
+    density_ratio = density / profile["density"]
+    concerns = []
+    if density_ratio > 2.5 and request.get("mood") in ("deep_sleep", "peaceful_piano"):
+        concerns.append("excessive note density for sleep")
+    if len(counts) > 1 and dominant > .85:
+        concerns.append("one instrument dominates note activity")
     penalties = {
+        "instrument_activity": balance_penalty,
         "density": min(1.0,abs(math.log(max(density,.01)/profile["density"]))/2),
         "loud_touch": max(0,velocity-profile["velocity"])/80,
         "silence": min(1.0,max(0,gap-profile["gap"])/seconds),
@@ -58,7 +72,8 @@ def evaluate(midi, request):
     score = 100*(1-sum(penalties.values())/len(penalties))
     return {"score":round(score,3),"penalties":penalties,"density":density,
             "mean_velocity":velocity,"coverage":covered/seconds,
-            "longest_gap":gap,"artistic_approval":False}
+            "longest_gap":gap,"instrument_note_counts":counts,"instrument_note_shares":shares,
+            "concerns":concerns,"eligible":not concerns,"artistic_approval":False}
 
 def produce(request, output, provider, candidates=3, timeout=300):
     import pretty_midi
@@ -80,12 +95,12 @@ def produce(request, output, provider, candidates=3, timeout=300):
                 report = evaluate(pretty_midi.PrettyMIDI(str(path)),brief)
                 report.update(candidate=index,seed=brief["seed"])
                 reports.append(report)
-                if winner is None or report["score"]>winner[0]:
+                if report["eligible"] and (winner is None or report["score"]>winner[0]):
                     winner = (report["score"],path,index)
             except (ValueError,OSError,RuntimeError,subprocess.SubprocessError) as exc:
                 reports.append({"candidate":index,"error":str(exc)})
         if winner is None:
-            raise RuntimeError("All trained composition candidates failed")
+            raise RuntimeError("No trained candidate passed eligibility: " + json.dumps(reports))
         # A minimum proxy score is a configurable engineering gate, not listening approval.
         if winner[0]<75:
             raise RuntimeError("No candidate passed the musical diagnostic gate")
