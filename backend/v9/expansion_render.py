@@ -1,5 +1,5 @@
 """Playback of measured expansion recordings; explicit opt-in, no synthetic fallback."""
-import hashlib,json,math,os
+import hashlib,json,math,os,tempfile
 from functools import lru_cache
 from pathlib import Path
 import numpy as np
@@ -112,11 +112,58 @@ def piano_pitch(path,digest,pitch,measured,dry=False):
     f=Fraction(1/ratio).limit_denominator(1000)
     return resample_poly(x,f.numerator,f.denominator,axis=0).astype(np.float32)
 
+def cached_piano(path,digest,pitch,measured,soft):
+    # Cache only local acoustic preprocessing, not generated musical sections.
+    # Source identity and preprocessing version are part of the cache key.
+    root=os.environ.get("AURALUNA_SAMPLE_CACHE")
+    def prepare():
+        x=piano_pitch(path,digest,pitch,measured,dry=True)
+        if not soft:return x
+        upper=sosfilt(_SOFT_FILTER,x,axis=0)
+        return (x-(1-10**(-2/20))*upper).astype(np.float32)
+    if not root:return prepare()
+    try:
+        folder=Path(root)
+        folder.mkdir(mode=0o700,parents=True,exist_ok=True)
+        stat=Path(path).stat()
+        key=hashlib.sha256(json.dumps(["acoustic-cache-v1",digest,stat.st_size,stat.st_mtime_ns,pitch,measured,soft,SR,np.__version__]).encode()).hexdigest()
+        dest=folder/(key+".npy")
+        if dest.is_file():
+            try:
+                cached=np.load(dest,allow_pickle=False)
+                if cached.dtype==np.float32 and cached.ndim==2 and cached.shape[1]==2 and len(cached)>0 and np.isfinite(cached).all():
+                    os.utime(dest,None)
+                    return cached
+            except (OSError,ValueError,EOFError):pass
+        # Verify the source via existing sample read/checksum path before saving.
+        x=prepare()
+        if x.nbytes>32*1024**2:return x
+        with tempfile.NamedTemporaryFile(dir=folder,suffix=".tmp",delete=False) as f:
+            tmp=Path(f.name)
+            try:
+                np.save(f,x,allow_pickle=False)
+                f.flush()
+                os.replace(tmp,dest)
+            finally:tmp.unlink(missing_ok=True)
+        # Bound disk use, never remove source recordings or job checkpoints.
+        entries=sorted(folder.glob("*.npy"),key=lambda q:q.stat().st_mtime)
+        total=sum(q.stat().st_size for q in entries)
+        for q in entries:
+            if total<=512*1024**2:break
+            size=q.stat().st_size
+            q.unlink(missing_ok=True)
+            total-=size
+        return x
+    except OSError:
+        return prepare()
+
 @lru_cache(maxsize=32)
 def soft_piano_pitch(path,digest,pitch,measured):
-    x=piano_pitch(path,digest,pitch,measured,dry=True)
-    upper=sosfilt(_SOFT_FILTER,x,axis=0)
-    return (x-(1-10**(-2/20))*upper).astype(np.float32)
+    return cached_piano(path,digest,pitch,measured,True)
+
+@lru_cache(maxsize=32)
+def dry_piano_pitch(path,digest,pitch,measured):
+    return cached_piano(path,digest,pitch,measured,False)
 
 _SOFT_FILTER=butter(1,2600,fs=SR,btype="highpass",output="sos")
 
@@ -202,7 +249,7 @@ def render(root,bank,notes,frames,rng,pedal_controls=None,solo_sleep=False):
         sustained=bank in ("flute","cello")
         release=.65 if sustained else .8
         if bank=="steinway_b":
-            x=soft_piano_pitch(path,r["id"],n.pitch,r["measured_midi"]) if gentle else piano_pitch(path,r["id"],n.pitch,r["measured_midi"],dry=solo_sleep)
+            x=soft_piano_pitch(path,r["id"],n.pitch,r["measured_midi"]) if gentle else (dry_piano_pitch(path,r["id"],n.pitch,r["measured_midi"]) if solo_sleep else piano_pitch(path,r["id"],n.pitch,r["measured_midi"]))
             # Preserve the recorded decay, with a register-dependent release.
             # Shorten same-key tails at a reattack rather than stacking voices.
             release=.35 if pedal_controls is not None else ((.75 if n.pitch<60 else .55) if solo_sleep else (1.45 if n.pitch<60 else 1.15))
