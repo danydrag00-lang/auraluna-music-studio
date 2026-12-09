@@ -88,6 +88,7 @@ def _generate(request_path, output_path,device):
     print(f"Neural sampling: temperature={temperature}, top_p={top_p}, top_k={top_k}", flush=True)
     early_stop=os.environ.get("AURALUNA_LOCAL_REUSE")=="1" and request.get("mood")=="deep_sleep" and programs==[0]
     generated=0
+    selected_prefix=None
     import time
     inference_started=time.monotonic()
     with torch.inference_mode():
@@ -108,6 +109,23 @@ def _generate(request_path, output_path,device):
                         latest=max((n.start for t in preview.instruments if not t.is_drum for n in t.notes),default=0.)
                     except (ValueError,IndexError,KeyError,EOFError,TypeError):
                         continue
+                    # A prefix with too many notes cannot become sparse by adding
+                    # further events. Try a complete quiet-boundary phrase first.
+                    # Keep its original notes and defer the performance edit.
+                    note_count=sum(n.start<seconds for t in preview.instruments if not t.is_drum for n in t.notes)
+                    if note_count>int(3.5*seconds):
+                        from producer_brain import recover_sleep_phrase
+                        recovered=recover_sleep_phrase(preview,request)
+                        if recovered is not None:
+                            boundary=recovered[1]["phrase_recovery"]["boundary_seconds"]
+                            for track in preview.instruments:
+                                track.notes=[n for n in track.notes if n.end<=boundary+1e-7]
+                                track.control_changes=[c for c in track.control_changes if c.time<=boundary]
+                            selected_prefix=preview
+                            print(f"PERF recovered sparse neural prefix after {generated} events",flush=True)
+                            break
+                        print(f"PERF early density rejection: {note_count} notes after {generated} events",flush=True)
+                        raise ValueError("Neural candidate exceeded sleep note budget before a recoverable phrase boundary")
                     if latest>=seconds+1.0:
                         print(f"PERF duration reached: {generated}/{event_budget} events",flush=True)
                         break
@@ -116,14 +134,17 @@ def _generate(request_path, output_path,device):
     print(f"PERF neural inference: {time.monotonic()-inference_started:.1f}s; {generated} events; device={device}",flush=True)
     raw = output_path.with_suffix(".raw.mid")
     try:
-        raw.write_bytes(MIDI.score2midi(tok.detokenize(rows)))
-        midi = pretty_midi.PrettyMIDI(str(raw))
+        if selected_prefix is not None:
+            midi=selected_prefix
+        else:
+            raw.write_bytes(MIDI.score2midi(tok.detokenize(rows)))
+            midi = pretty_midi.PrettyMIDI(str(raw))
         for track in midi.instruments:
             track.notes = [n for n in track.notes if n.start < seconds]
             for note in track.notes:
                 note.end = min(note.end, seconds)
         midi.instruments = [t for t in midi.instruments if t.notes and not t.is_drum]
-        if midi.get_end_time() < seconds*.8:
+        if max((n.end for t in midi.instruments for n in t.notes),default=0.) < seconds*(.60 if selected_prefix is not None else .8):
             raise RuntimeError("Model ended too early; reject rather than loop")
         if {t.program for t in midi.instruments} != set(programs):
             raise RuntimeError(f"Model instrument mismatch: requested={sorted(programs)}, actual={sorted({t.program for t in midi.instruments})}")
