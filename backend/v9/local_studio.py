@@ -28,7 +28,7 @@ def setup():
         if hashlib.file_digest(f,"sha256").hexdigest()!=row["sha256"]:raise RuntimeError("Model checksum mismatch")
     for n in ("models","instruments","nature","licenses","jobs","productions","logs"):
         (ROOT/n).mkdir(parents=True,exist_ok=True)
-    return dict(os.environ,AURALUNA_ROOT=str(ROOT),AURALUNA_EXPANSION=str(assets),AURALUNA_ACOUSTIC_V2=str(assets),AURALUNA_SKYTNT_SOURCE=str(source),AURALUNA_SKYTNT_WEIGHTS=str(weights),CUDA_VISIBLE_DEVICES="",OMP_NUM_THREADS="4")
+    return dict(os.environ,AURALUNA_ROOT=str(ROOT),AURALUNA_EXPANSION=str(assets),AURALUNA_ACOUSTIC_V2=str(assets),AURALUNA_SKYTNT_SOURCE=str(source),AURALUNA_SKYTNT_WEIGHTS=str(weights),CUDA_VISIBLE_DEVICES="",OMP_NUM_THREADS="4",AURALUNA_LOCAL_REUSE="1",PYTHONUNBUFFERED="1")
 ENV=None
 def job_folder():
     return ROOT/"jobs"/STATE["job"]/"variation_1"
@@ -96,7 +96,6 @@ class Handler(BaseHTTPRequestHandler):
             if "started" in result:
                 result["elapsed"]=round(max(0,result.get("finished",time.monotonic())-result["started"]),1)
                 folder=ROOT/"jobs"/result["job"]
-                statefile=folder/"job.json"
                 # Read all saved-section markers, including those beyond the display log tail.
                 saved=[]
                 if log.exists():
