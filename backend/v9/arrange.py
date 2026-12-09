@@ -335,6 +335,10 @@ def balance(x,db,cap=8):
     return x*min(cap,10**(db/20)/rms)
 mix=np.zeros((frames,2),np.float32)
 levels={"felt_piano":-30,"grand_piano":-30,"flute":-36,"cello":-38,"harp":-37,"handpan":-31,"bansuri":-31,"singing_bowls":-39,"clarinet":-37,"oboe":-39,"bassoon":-38,"nylon_guitar":-32,"upright_piano":-30,"steel_guitar":-34,"steinway_b":-30,"concert_harp":-37,"orchestral_flute":-36,"cello_section":-38}
+if trained_ensemble and a.mood in ("luxury_spa","meditation","deep_sleep") and len(names)>1:
+    # Initial acoustic ensemble targets; user gain offsets remain independent.
+    for name in names:
+        levels[name]=(-32 if name in ("felt_piano","grand_piano","upright_piano","steinway_b") else -35 if name in ("cello","cello_section","bassoon") else -34) - (2 if a.mood=="deep_sleep" else 0)
 report={}
 # Subtle gain-only placement keeps stereo recordings intact and avoids phase widening.
 positions={"felt_piano":0,"grand_piano":0,"flute":.17,"cello":-.16,"harp":.12,"handpan":-.08,"bansuri":.10,"singing_bowls":-.07,"clarinet":.13,"oboe":-.12,"bassoon":-.09,"nylon_guitar":-.08,"upright_piano":0,"steel_guitar":.08,"steinway_b":0,"concert_harp":.12,"orchestral_flute":.17,"cello_section":-.16}
@@ -486,6 +490,9 @@ for name,ns in parts.items():
     else:x=felt(ns) if name=="felt_piano" else acoustic(name,ns) if name in ("flute","cello") else font_render(name,ns)
     x=balance(clean_track(x,name),levels[name])*10**(gains.get(name,0)/20)
     x=intro_envelope(place(x,name),name)
+    track_quality[name]["mixed_stem_rms_dbfs"]=10*math.log10(max(float(np.mean(x*x,dtype=np.float64)),1e-12))
+    track_quality[name]["mixed_stem_peak_dbfs"]=20*math.log10(max(float(np.max(np.abs(x))),1e-12))
+    track_quality[name]["target_rms_dbfs"]=levels[name]+gains.get(name,0)
     if os.environ.get("AURALUNA_STEMS")=="1":sf.write(out/("stem_"+name+".flac"),x,SR,subtype="PCM_24")
     mix+=x
     report[name]=len(ns)
