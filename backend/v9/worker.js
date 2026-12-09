@@ -24,7 +24,7 @@ function validate(r){
  if(out.format!=="m4a")out.aac_mode="premium";
  if(!["standard","a432","c528"].includes(out.tuning))throw Error("Invalid tuning");
  if(!["independent","thematic"].includes(out.composition))throw Error("Invalid composition style");
- if(!["aria","fast","studio"].includes(out.engine))throw Error("Invalid composition engine");
+ if(!["aria","fast","studio","trained"].includes(out.engine))throw Error("Invalid composition engine");
  if(r.bpm!==undefined&&r.bpm!==null){if(!Number.isInteger(r.bpm)||r.bpm<30||r.bpm>140||!["fast","studio"].includes(out.engine)||!out.instruments?.length||r.extension||r.regenerate)throw Error("Custom BPM requires manual Fast/Studio instruments, 30–140 BPM, no extension or regeneration");out.bpm=r.bpm;}
  const natureOnly=Array.isArray(out.instruments)&&out.instruments.length===0&&nature.includes(out.nature)&&out.nature!=="none";
  if(out.seconds>900&&!natureOnly&&out.engine==="aria")throw Error("Aria supports up to 15 minutes.");
@@ -34,7 +34,8 @@ function validate(r){
  if(natureOnly&&out.variations!==1)throw Error("Nature-only mode supports one variation.");
  if(out.seconds*out.variations>(natureOnly?43200:out.engine==="aria"?900:3600))throw Error("Combined duration exceeds the per-job limit.");
  if(out.seconds>900&&!["mp3","m4a"].includes(out.format))throw Error("For tracks longer than 15 minutes, choose MP3 or YouTube Ready AAC.");
- if(out.instruments?.some(x=>['clarinet','oboe','bassoon','nylon_guitar','upright_piano','steel_guitar','steinway_b','concert_harp','orchestral_flute','cello_section'].includes(x))&&((!['fast','studio'].includes(out.engine)&&!(out.instruments.length===1&&out.instruments[0]==='steinway_b'))||out.seconds*out.variations>180||r.extension||r.regenerate))throw Error('Experimental woodwinds require Fast or Studio, up to 3 total minutes, no extension or regeneration.');
+ if(out.engine==="trained"&&(out.instruments?.length!==1||out.instruments[0]!=="steinway_b"||out.preset!=="deep_sleep"||out.seconds>3600||out.variations!==1||out.nature!=="none"||Object.keys(out.nature_layers||{}).length||out.format!=="m4a"||out.aac_mode!=="balanced"||out.mastering!=="sleep"||r.extension||r.regenerate))throw Error("Neural sleep requires solo Steinway, balanced M4A, one variation, no ambience, up to one hour");
+ if(out.engine!=="trained"&&out.instruments?.some(x=>['clarinet','oboe','bassoon','nylon_guitar','upright_piano','steel_guitar','steinway_b','concert_harp','orchestral_flute','cello_section'].includes(x))&&((!['fast','studio'].includes(out.engine)&&!(out.instruments.length===1&&out.instruments[0]==='steinway_b'))||out.seconds*out.variations>180||r.extension||r.regenerate))throw Error('Experimental woodwinds require Fast or Studio, up to 3 total minutes, no extension or regeneration.');
  if(r.extension!==undefined){
   const e=r.extension;
   if(!e||typeof e!=="object"||!/^auraluna-[a-f0-9]{32}$/.test(e.slug)||![1,2,3].includes(e.variation)||!["wav","flac"].includes(e.format)||out.format!=="flac"||out.variations!==1||out.seconds<75||out.seconds>900)throw Error("Extension requires a 60-second lossless preview, one FLAC output and total duration 75–900 seconds.");
@@ -205,7 +206,7 @@ export default {async fetch(req,env){
  if(req.method==="OPTIONS")return new Response(null,{status:204,headers});
  const url=new URL(req.url);
  const configured=Boolean(env.KAGGLE_USERNAME&&env.KAGGLE_API_TOKEN&&env.AURALUNA_ACCESS_KEY);
- if(url.pathname==="/"||url.pathname==="/health")return reply({service:"Auraluna",version:"V36-unified-acoustic",expansionConfigured:true,expansionDataset:PREMIUM_DATASET,expansionMountVerified:false,acousticV2:true,acousticV2Dataset:"dhanushdrag/auraluna-premium-acoustic-assets-v2",customBpm:true,tempoExport:true,nylonGuitar:true,aiComposer:Boolean(env.AI),composerModel:"@cf/meta/llama-3.3-70b-instruct-fp8-fast",composerPolicyRevision:3,liveResearch:true,generalWebSearch:false,freeResearchProviders:["Europe PMC","Crossref","Wikipedia"],archiveConfigured:Boolean(env.AURALUNA_ARCHIVE),configured,datasetConfigured:Boolean(env.KAGGLE_DATASET),cpuRouting:true});
+ if(url.pathname==="/"||url.pathname==="/health")return reply({service:"Auraluna",version:"V36-unified-acoustic",neuralSleep:true,expansionConfigured:true,expansionDataset:PREMIUM_DATASET,expansionMountVerified:false,acousticV2:true,acousticV2Dataset:"dhanushdrag/auraluna-premium-acoustic-assets-v2",customBpm:true,tempoExport:true,nylonGuitar:true,aiComposer:Boolean(env.AI),composerModel:"@cf/meta/llama-3.3-70b-instruct-fp8-fast",composerPolicyRevision:3,liveResearch:true,generalWebSearch:false,freeResearchProviders:["Europe PMC","Crossref","Wikipedia"],archiveConfigured:Boolean(env.AURALUNA_ARCHIVE),configured,datasetConfigured:Boolean(env.KAGGLE_DATASET),cpuRouting:true});
  if(!configured)return reply({error:"Credentials missing"},503);
  const bucket=env.AURALUNA_ARCHIVE;
  const slug=url.searchParams.get("slug")||"";
@@ -285,7 +286,7 @@ export default {async fetch(req,env){
   }
   if(url.pathname==="/generate"&&req.method==="POST"){
     if(!env.KAGGLE_DATASET||!/^[-a-zA-Z0-9_]+\/[-a-zA-Z0-9_]+$/.test(env.KAGGLE_DATASET))return reply({error:"Configure KAGGLE_DATASET first"},503);
-    let r;try{const raw=await req.json();if(raw.aiComposer===true){if(typeof raw.prompt!=="string"||!raw.prompt.trim()||raw.prompt.length>2000||raw.extension||raw.regenerate)throw Error("AI composer requires a prompt and a new production");const base=validate({...raw,engine:"studio"});const plan=await composePlan(env,base);const constraints=plan.score.promptConstraints||{};const neural=plan.instruments.length===1&&plan.instruments[0]==="steinway_b"&&base.seconds*base.variations<=180&&constraints.exactBpm==null&&constraints.bpmRange==null&&!raw.seed;const selectedEngine=neural?"aria":"studio";r=validate({...raw,...plan,bpm:neural?null:plan.bpm,engine:selectedEngine,composition:"thematic",gains:{}});r.score={...plan.score,selectedEngine,engineReason:neural?"Trained expressive solo piano":"Acoustic arrangement; independent trained ensemble model unavailable",plannedBpm:plan.bpm};}else r=validate(raw);if(!r.instruments)throw Error("Select explicit instruments or nature-only mode so sources can be checked before production.");}catch(e){return reply({error:e.message},400)}
+    let r;try{const raw=await req.json();if(raw.engine==='trained'){r=validate(raw);}else if(raw.aiComposer===true){if(typeof raw.prompt!=="string"||!raw.prompt.trim()||raw.prompt.length>2000||raw.extension||raw.regenerate)throw Error("AI composer requires a prompt and a new production");const base=validate({...raw,engine:"studio"});const plan=await composePlan(env,base);const constraints=plan.score.promptConstraints||{};const neural=plan.instruments.length===1&&plan.instruments[0]==="steinway_b"&&base.seconds*base.variations<=180&&constraints.exactBpm==null&&constraints.bpmRange==null&&!raw.seed;const selectedEngine=neural?"aria":"studio";r=validate({...raw,...plan,bpm:neural?null:plan.bpm,engine:selectedEngine,composition:"thematic",gains:{}});r.score={...plan.score,selectedEngine,engineReason:neural?"Trained expressive solo piano":"Acoustic arrangement; independent trained ensemble model unavailable",plannedBpm:plan.bpm};}else r=validate(raw);if(!r.instruments)throw Error("Select explicit instruments or nature-only mode so sources can be checked before production.");}catch(e){return reply({error:e.message},400)}
     const slug="auraluna-"+r.job,title=slug.replaceAll("-"," ");
     const natureOnly=Array.isArray(r.instruments)&&r.instruments.length===0&&nature.includes(r.nature)&&r.nature!=="none";
     const needsGpu=r.engine==="aria"&&!natureOnly;
@@ -295,14 +296,14 @@ export default {async fetch(req,env){
       "from pathlib import Path",
       "engine = Path('/kaggle/temp/v9-engine')",
       "engine.mkdir(parents=True, exist_ok=True)",
-      "for name in ['bootstrap.py','compose_preview.py','arrange.py','flute_songs.py','produce.py','request.py','cloud_runner.py','stage_orchestra_expansion.py','pitch_woodwinds.py','woodwind_bank.py','guitar_bank.py','acoustic_v2_render.py','expansion_render.py']:",
+      "for name in ['bootstrap.py','compose_preview.py','arrange.py','flute_songs.py','produce.py','request.py','cloud_runner.py','stage_orchestra_expansion.py','pitch_woodwinds.py','woodwind_bank.py','guitar_bank.py','acoustic_v2_render.py','expansion_render.py','neural_cloud.py','trained_instruments.py','producer_brain.py','skytnt_provider.py']:",
       "    urllib.request.urlretrieve("+JSON.stringify(BASE)+" + name, engine / name)",
       "request = engine / 'job.json'",
       "request.write_text("+payload+")",
-      await runner(slug,"[sys.executable,str(engine / 'cloud_runner.py'),str(request)]")
+      await runner(slug,"[sys.executable,str(engine / '"+(r.engine==='trained'?'neural_cloud.py':'cloud_runner.py')+"'),str(request)]")
     ].join("\n");
     // A script kernel keeps submitted source small; no credentials in notebook source.
-    const result=await call("SaveKernel",{slug:env.KAGGLE_USERNAME+"/"+slug,newTitle:title,text:source,language:"python",kernelType:"script",isPrivate:true,enableGpu:needsGpu,enableTpu:false,...(needsGpu?{machineShape:"NvidiaTeslaT4"}:{}),enableInternet:true,datasetDataSources:[...new Set([env.KAGGLE_DATASET,PREMIUM_DATASET])],kernelDataSources:r.extension||r.regenerate?[env.KAGGLE_USERNAME+"/"+(r.extension||r.regenerate).slug]:[],competitionDataSources:[],modelDataSources:[]});
+    const result=await call("SaveKernel",{slug:env.KAGGLE_USERNAME+"/"+slug,newTitle:title,text:source,language:"python",kernelType:"script",isPrivate:true,enableGpu:needsGpu,enableTpu:false,...(needsGpu?{machineShape:"NvidiaTeslaT4"}:{}),enableInternet:true,datasetDataSources:[...new Set([env.KAGGLE_DATASET,PREMIUM_DATASET,...(r.engine==="trained"?["dhanushdrag/auraluna-trained-model-v1"]:[])])],kernelDataSources:r.extension||r.regenerate?[env.KAGGLE_USERNAME+"/"+(r.extension||r.regenerate).slug]:[],competitionDataSources:[],modelDataSources:[]});
     if(!result.ref&&!result.kernelId)throw Error("Kaggle did not confirm notebook creation");
     return reply({job:r.job,slug,directStop:Boolean(bucket),version:result.versionNumber??null,status:"submitted",compute:needsGpu?"GPU":"CPU",natureLayers:r.nature_layers??null,aacMode:r.aac_mode,seed:["fast","studio"].includes(r.engine)?(r.seed||r.job):null,seedVariation:r.seed_variation,mastering:r.mastering,tuning:r.tuning,bpm:r.bpm??null,score:r.score??null,composition:["fast","studio"].includes(r.engine)&&!natureOnly?r.composition:null},202);
   }
