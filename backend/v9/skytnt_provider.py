@@ -9,14 +9,17 @@ import sys
 from pathlib import Path
 from types import SimpleNamespace
 
-def main():
-    request_path, output_path = map(Path, sys.argv[1:3])
+_MODEL = None
+
+def generate(request_path, output_path):
+    global _MODEL
+    request_path, output_path = Path(request_path), Path(output_path)
     request = json.loads(request_path.read_text())
     checkout = Path(os.environ["AURALUNA_SKYTNT_SOURCE"]).resolve()
     weights = Path(os.environ["AURALUNA_SKYTNT_WEIGHTS"]).resolve()
     if not (checkout / "app.py").is_file() or weights.suffix != ".safetensors" or not weights.is_file():
         raise RuntimeError("Missing SkyTNT checkout or safetensors model")
-    sys.path.insert(0, str(checkout))
+    if str(checkout) not in sys.path:sys.path.insert(0, str(checkout))
     import torch
     import numpy as np
     import pretty_midi
@@ -30,9 +33,16 @@ def main():
     if not 15 <= seconds <= 120 or not 30 <= bpm <= 140:
         raise ValueError("Supported duration 15–120 seconds and tempo 30–140 BPM")
     device = "cuda" if torch.cuda.is_available() else "cpu"
-    upstream.opt = SimpleNamespace(device=device)
-    if upstream.load_model(str(weights), "auto", None) != "success":
-        raise RuntimeError("SkyTNT checkpoint configuration unavailable")
+    key=(str(checkout),str(weights),device)
+    if _MODEL!=key:
+        import time
+        started=time.monotonic()
+        upstream.opt = SimpleNamespace(device=device)
+        if upstream.load_model(str(weights), "auto", None) != "success":
+            raise RuntimeError("SkyTNT checkpoint configuration unavailable")
+        _MODEL=key
+        print(f"PERF neural model load: {time.monotonic()-started:.1f}s",flush=True)
+    else:print("PERF reusing loaded neural model",flush=True)
     tok = upstream.tokenizer
     channels = [c for c in range(16) if c != 9][:len(programs)]
     prompt = [[tok.bos_id] + [tok.pad_id] * (tok.max_token_seq - 1)]
@@ -78,4 +88,4 @@ def main():
         raw.unlink(missing_ok=True)
 
 if __name__ == "__main__":
-    main()
+    generate(*sys.argv[1:3])
