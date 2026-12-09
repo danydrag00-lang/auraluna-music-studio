@@ -88,6 +88,8 @@ def _generate(request_path, output_path,device):
     print(f"Neural sampling: temperature={temperature}, top_p={top_p}, top_k={top_k}", flush=True)
     early_stop=os.environ.get("AURALUNA_LOCAL_REUSE")=="1" and request.get("mood")=="deep_sleep" and programs==[0]
     generated=0
+    import time
+    inference_started=time.monotonic()
     with torch.inference_mode():
         stream=upstream.generate(np.asarray(prompt, dtype=np.int64),
                 batch_size=1, max_len=min(4096, len(prompt)+event_budget),
@@ -111,6 +113,7 @@ def _generate(request_path, output_path,device):
                         break
         finally:
             if hasattr(stream,"close"):stream.close()
+    print(f"PERF neural inference: {time.monotonic()-inference_started:.1f}s; {generated} events; device={device}",flush=True)
     raw = output_path.with_suffix(".raw.mid")
     try:
         raw.write_bytes(MIDI.score2midi(tok.detokenize(rows)))
