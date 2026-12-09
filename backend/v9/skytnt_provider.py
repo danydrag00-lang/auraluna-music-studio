@@ -89,6 +89,10 @@ def _generate(request_path, output_path,device):
     early_stop=os.environ.get("AURALUNA_LOCAL_REUSE")=="1" and request.get("mood")=="deep_sleep" and programs==[0]
     generated=0
     selected_prefix=None
+    local_sleep=early_stop
+    # Generate a compact original score; the producer stretches its rhythm uniformly.
+    source_seconds=seconds*(.58 if local_sleep else 1.)
+    if local_sleep:event_budget=min(event_budget,max(128,int(seconds*5)))
     import time
     inference_started=time.monotonic()
     with torch.inference_mode():
@@ -102,7 +106,7 @@ def _generate(request_path, output_path,device):
                 generated+=1
                 # Decode occasional prefixes to measure actual score time, rather than
                 # assuming event count equals duration. Stop only beyond the crop point.
-                if early_stop and generated>=128 and generated%64==0:
+                if early_stop and generated>=64 and generated%32==0:
                     import io
                     try:
                         preview=pretty_midi.PrettyMIDI(io.BytesIO(MIDI.score2midi(tok.detokenize(rows))))
@@ -126,7 +130,7 @@ def _generate(request_path, output_path,device):
                             break
                         print(f"PERF early density rejection: {note_count} notes after {generated} events",flush=True)
                         raise ValueError("Neural candidate exceeded sleep note budget before a recoverable phrase boundary")
-                    if latest>=seconds+1.0:
+                    if latest>=source_seconds+1.0:
                         print(f"PERF duration reached: {generated}/{event_budget} events",flush=True)
                         break
         finally:
@@ -140,11 +144,12 @@ def _generate(request_path, output_path,device):
             raw.write_bytes(MIDI.score2midi(tok.detokenize(rows)))
             midi = pretty_midi.PrettyMIDI(str(raw))
         for track in midi.instruments:
-            track.notes = [n for n in track.notes if n.start < seconds]
+            cutoff=seconds if selected_prefix is not None else source_seconds
+            track.notes = [n for n in track.notes if n.start < cutoff and (not local_sleep or n.end<=cutoff)]
             for note in track.notes:
-                note.end = min(note.end, seconds)
+                note.end = min(note.end, cutoff)
         midi.instruments = [t for t in midi.instruments if t.notes and not t.is_drum]
-        if max((n.end for t in midi.instruments for n in t.notes),default=0.) < seconds*(.60 if selected_prefix is not None else .8):
+        if max((n.end for t in midi.instruments for n in t.notes),default=0.) < seconds*(.56 if local_sleep else .8):
             raise RuntimeError("Model ended too early; reject rather than loop")
         if {t.program for t in midi.instruments} != set(programs):
             raise RuntimeError(f"Model instrument mismatch: requested={sorted(programs)}, actual={sorted({t.program for t in midi.instruments})}")
