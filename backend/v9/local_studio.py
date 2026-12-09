@@ -1,5 +1,5 @@
 """Local CPU neural studio. No cloud compute, shell input or public listener."""
-import hashlib, json, os, secrets, subprocess, sys, threading, uuid, webbrowser
+import hashlib, json, os, secrets, subprocess, sys, threading, uuid, webbrowser, time, re
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -53,14 +53,17 @@ def run_job(r):
     except Exception as e:
         with LOCK:STATE.update(state="FAILED",error=str(e))
     finally:
-        with LOCK:PROCESS=None
+        with LOCK:
+            PROCESS=None
+            STATE["finished"]=time.monotonic()
 HTML="""<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>Auraluna Local Studio</title><style>
 body{background:#101014;color:#eee;font:16px system-ui;max-width:720px;margin:60px auto;padding:20px}textarea,select,button{font:inherit;border:1px solid #555;border-radius:9px;padding:12px;color:#eee;background:#202025}textarea{width:95%;min-height:100px}button{background:#a51e40;cursor:pointer;margin:12px 8px 12px 0}button:disabled{opacity:.45}pre{white-space:pre-wrap;color:#aaa;font-size:12px;max-height:220px;overflow:auto}a{color:#ff8eab}audio{width:100%}
-</style><h1>Auraluna Music Studio</h1><p>Local neural piano · Mac · no Kaggle</p><p>Experimental solo Steinway deep sleep. Prompts must describe quiet piano sleep music; other instruments and ambience are not supported in this release.</p><textarea id=p>Create peaceful deep sleep music with warm acoustic piano, soft melodies and gentle dynamics.</textarea><p><label>Duration <select id=d><option value=30>30-second test</option><option value=60>1 minute</option><option value=1800>30 minutes (experimental)</option><option value=3600>60 minutes (experimental)</option></select></label></p><button id=g>Generate Music</button><button id=c>Stop</button><p id=s>Ready</p><div id=o></div><pre id=l></pre><script>
+</style><h1>Auraluna Music Studio</h1><p>Local neural piano · Mac · no Kaggle</p><p>Experimental solo Steinway deep sleep. Prompts must describe quiet piano sleep music; other instruments and ambience are not supported in this release.</p><textarea id=p>Create peaceful deep sleep music with warm acoustic piano, soft melodies and gentle dynamics.</textarea><p><label>Duration <select id=d><option value=30>30-second test</option><option value=60>1 minute</option><option value=1800>30 minutes (experimental)</option><option value=3600>60 minutes (experimental)</option></select></label></p><button id=g>Generate Music</button><button id=c>Stop</button><p id=s>Ready</p><p id=timing aria-live="polite">Elapsed: —</p><progress id=progress max=100 value=0 style="width:100%"></progress><div id=o></div><pre id=l></pre><script>
 const token="__TOKEN__",q=id=>document.getElementById(id);
 async function api(path,body){let r=await fetch(path,{method:body===undefined?'GET':'POST',headers:{'Content-Type':'application/json','X-Auraluna-Token':token},...(body===undefined?{}:{body:JSON.stringify(body)})});let j=await r.json();if(!r.ok)throw Error(j.error||'Request failed');return j}
 let last='';
-async function poll(){try{let j=await api('/status');q('s').textContent=j.state+(j.error?' · '+j.error:'');q('g').disabled=['RUNNING','STOPPING'].includes(j.state);q('c').disabled=j.state!=='RUNNING';q('l').textContent=j.log||'';if(j.state==='COMPLETE'&&last!==j.job){last=j.job;let a=document.createElement('audio');a.controls=true;a.src='/audio/'+j.job;let b=document.createElement('a');b.href=a.src;b.download='auraluna-'+j.job+'.m4a';b.textContent='Download music';q('o').replaceChildren(a,b);}}catch(e){q('s').textContent=e.message}}
+const fmt=n=>{n=Math.max(0,Math.floor(n));return [Math.floor(n/3600),Math.floor(n%3600/60),n%60].map(x=>String(x).padStart(2,'0')).join(':')};
+async function poll(){try{let j=await api('/status');q('s').textContent=j.state+(j.error?' · '+j.error:'');q('g').disabled=['RUNNING','STOPPING'].includes(j.state);q('c').disabled=j.state!=='RUNNING';q('l').textContent=j.log||'';q('timing').textContent='Elapsed: '+(j.elapsed==null?'—':fmt(j.elapsed))+(j.totalSections?' · Sections: '+j.completedSections+'/'+j.totalSections:'')+(j.remaining!=null?' · Estimated composition remaining: '+fmt(j.remaining):j.state==='RUNNING'?' · Estimating from completed sections…':'');q('progress').value=j.state==='COMPLETE'?100:j.totalSections?Math.min(99,100*j.completedSections/j.totalSections):0;if(j.state==='COMPLETE'&&last!==j.job){last=j.job;let a=document.createElement('audio');a.controls=true;a.src='/audio/'+j.job;let b=document.createElement('a');b.href=a.src;b.download='auraluna-'+j.job+'.m4a';b.textContent='Download music';q('o').replaceChildren(a,b);}}catch(e){q('s').textContent=e.message}}
 q('g').onclick=async()=>{q('g').disabled=true;try{await api('/generate',{prompt:q('p').value,seconds:Number(q('d').value)});q('o').replaceChildren();await poll()}catch(e){q('s').textContent=e.message;q('g').disabled=false}};
 q('c').onclick=async()=>{try{await api('/stop',{});await poll()}catch(e){q('s').textContent=e.message}};
 setInterval(poll,2500);poll();
@@ -90,6 +93,21 @@ class Handler(BaseHTTPRequestHandler):
                 log=ROOT/"logs"/(result["job"]+".log")
                 if log.exists():
                     with log.open("rb") as f:f.seek(max(0,log.stat().st_size-6000));result["log"]=f.read().decode(errors="replace")
+            if "started" in result:
+                result["elapsed"]=round(max(0,result.get("finished",time.monotonic())-result["started"]),1)
+                folder=ROOT/"jobs"/result["job"]
+                statefile=folder/"job.json"
+                # Read all saved-section markers, including those beyond the display log tail.
+                saved=[]
+                if log.exists():
+                    with log.open(errors="replace") as stream:
+                        for line in stream:
+                            m=re.search(r"Variation 1: section (\\d+)/(\\d+) saved",line)
+                            if m:saved.append(tuple(map(int,m.groups())))
+                if saved:
+                    completed,total=max(saved)
+                    result.update(completedSections=completed,totalSections=total)
+                    if result["state"]=="RUNNING" and 0<completed<total:result["remaining"]=round(result["elapsed"]*(total-completed)/completed)
             return self.send_json(result)
         self.send_json({"error":"Not found"},404)
     def do_POST(self):
@@ -114,7 +132,7 @@ class Handler(BaseHTTPRequestHandler):
                 import re
                 if not re.search(r"sleep|bedtime|piano",prompt,re.I) or re.search(r"\b(harp|flute|cello|guitar|rain|ocean|forest|bansuri|drums|vocals|singing)\b",prompt,re.I):raise ValueError("Local beta supports solo acoustic sleep piano only. No other instruments or ambience.")
                 r=normalize(dict(engine="trained",preset="deep_sleep",instruments=["steinway_b"],nature="none",seconds=data["seconds"],format="m4a",aac_mode="balanced",mastering="sleep",variations=1,job=uuid.uuid4().hex,prompt=prompt))
-                STATE.clear();STATE.update(state="RUNNING",job=r["job"])
+                STATE.clear();STATE.update(state="RUNNING",job=r["job"],started=time.monotonic(),seconds=r["seconds"])
                 threading.Thread(target=run_job,args=(r,),daemon=True).start()
                 return self.send_json(dict(STATE),202)
         except Exception as e:self.send_json({"error":str(e)},400)
