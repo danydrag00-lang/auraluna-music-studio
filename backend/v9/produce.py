@@ -247,15 +247,19 @@ for v in range(1,a.variations+1):
             if editable and count==1:env["AURALUNA_STEMS"]="1"
             env.pop("AURALUNA_QUALITY_REVISION",None)
             env.pop("AURALUNA_PRESERVE_PIANO_EXPRESSION",None)
-            for attempt in range(3):
-                env["AURALUNA_PERFORMANCE_SEED"]=str(seed_for(musical_v,i,attempt,"performance"))
+            max_attempts=12 if a.engine=="trained" and a.seconds>120 else 3
+            retry_offset=max(0,int(os.environ.get("AURALUNA_RESUME_ATTEMPT","0")))*max_attempts
+            for attempt in range(max_attempts):
+                trial=attempt+retry_offset
+                print(f"Section {i+1}/{count}: attempt {attempt+1}/{max_attempts}",flush=True)
+                env["AURALUNA_PERFORMANCE_SEED"]=str(seed_for(musical_v,i,trial,"performance"))
                 try:
                     if a.engine=="trained":
                         from producer_brain import produce as choose_candidate
                         from trained_instruments import PROGRAMS
                         midi=isolated/"productions"/f"candidate_{attempt}"/"arrangement.mid"
                         midi.parent.mkdir(parents=True,exist_ok=True)
-                        trained_report=choose_candidate({"programs":[PROGRAMS[n] for n in instruments.split(",")],"seconds":section_seconds,"bpm":a.bpm or STYLE_PROFILES[a.preset][0] or 60,"mood":a.preset,"retry":attempt,"seed":seed_for(musical_v,i,attempt,"trained")%2**31},midi,HERE/"skytnt_provider.py",candidates=2,timeout=900)
+                        trained_report=choose_candidate({"programs":[PROGRAMS[n] for n in instruments.split(",")],"seconds":section_seconds,"bpm":a.bpm or STYLE_PROFILES[a.preset][0] or 60,"mood":a.preset,"retry":trial,"seed":seed_for(musical_v,i,trial,"trained")%2**31},midi,HERE/"skytnt_provider.py",candidates=2,timeout=900)
                         env["AURALUNA_TRAINED_ENSEMBLE"]="1"
                         env["AURALUNA_TRAINED_PERFORMANCE"]="1"
                     else:
@@ -271,7 +275,7 @@ for v in range(1,a.variations+1):
                     similarities=[melodic_similarity(fingerprint,x.get("fingerprint",{})) for k,x in state["sections"].items() if k!=key]
                     maximum=max((x for x in similarities if x is not None),default=None)
                     # Retry highly similar independent sections, but never reject legitimate recurring themes.
-                    if (a.engine=="aria" or a.composition=="independent") and maximum is not None and maximum>.85 and attempt<2:
+                    if (a.engine=="aria" or a.composition=="independent") and maximum is not None and maximum>.85 and attempt<max_attempts-1:
                         print(f"Variation {v}: retrying similar section ({maximum:.2f})",flush=True)
                         env["AURALUNA_MOTIF_SEED"]=str(seed_for(musical_v,i,attempt+1,"motif"))
                         continue
@@ -383,8 +387,8 @@ for v in range(1,a.variations+1):
                     if a.engine=="trained":review["trained_candidate_selection"]=trained_report
                     if pianist_report is not None:review["external_pianist"]=pianist_report
                     review["concerns"]=concerns
-                    review["producer_revision"]={"attempt":attempt+1,"maximum_attempts":3,"previous_feedback":json.loads(env.get("AURALUNA_PRODUCER_CONCERNS","[]")),"subjective_listening_verified":False}
-                    if concerns and attempt<2:
+                    review["producer_revision"]={"attempt":attempt+1,"maximum_attempts":max_attempts,"previous_feedback":json.loads(env.get("AURALUNA_PRODUCER_CONCERNS","[]")),"subjective_listening_verified":False}
+                    if concerns and attempt<max_attempts-1:
                         # Preserve the user-selected sources and harmonic plan;
                         # revise arrangement dynamics and spacing for next render.
                         env["AURALUNA_QUALITY_REVISION"]=str(attempt+1)
@@ -417,9 +421,9 @@ for v in range(1,a.variations+1):
                     state["sections"][key]={"signature":signature,"fingerprint":fingerprint,"similarity":maximum,"instrument_events":rendered,"track_quality":track_quality,"audio_review":review,"opening":section_report.get("opening",{}),"file":str(dest.relative_to(job))}
                     save();break
                 except (subprocess.CalledProcessError,RuntimeError,ValueError) as exc:
-                    print(f"Section {i+1}/{count}, attempt {attempt+1}/3 rejected: {exc}",flush=True)
-                    if attempt==2:raise
-            else:raise RuntimeError("Repeated composition; retry job")
+                    print(f"Section {i+1}/{count}, attempt {attempt+1}/{max_attempts} rejected: {exc}",flush=True)
+                    if attempt==max_attempts-1:raise
+            else:raise RuntimeError("Repeated composition; resume job")
         budget-=1
         print(f"Variation {v}: section {i+1}/{count} saved",flush=True)
     export_started=time.monotonic()
