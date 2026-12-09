@@ -64,7 +64,7 @@ def seed_for(*parts):return int(hashlib.sha256(":".join(map(str,(creative_seed,*
 if not job_id.isalnum():p.error("Job ID must be alphanumeric")
 job=ROOT/"jobs"/job_id; job.mkdir(parents=True,exist_ok=True)
 manifest=job/"job.json"
-config={"quality_revision":43,"mastering":a.mastering,"seed_variation":a.seed_variation,"seed":creative_seed,"aac_mode":a.aac_mode,"tuning":a.tuning,"nature_layers":a.nature_layers,"composition":a.composition,"engine":a.engine,"preset":a.preset,"seconds":a.seconds,"format":a.format,"variations":a.variations}
+config={"quality_revision":44,"mastering":a.mastering,"seed_variation":a.seed_variation,"seed":creative_seed,"aac_mode":a.aac_mode,"tuning":a.tuning,"nature_layers":a.nature_layers,"composition":a.composition,"engine":a.engine,"preset":a.preset,"seconds":a.seconds,"format":a.format,"variations":a.variations}
 if a.bpm is not None:config['bpm']=a.bpm
 ai_score=json.loads(os.environ['AURALUNA_AI_SCORE']) if 'AURALUNA_AI_SCORE' in os.environ else None
 if ai_score is not None:config['ai_score']=ai_score
@@ -404,6 +404,9 @@ for v in range(1,a.variations+1):
                 proc.kill();proc.wait();raise
     master_gain,peak_ceiling,fade_in,fade_out={"original":(0,-8,6,8),"sleep":(-3,-10,3,12),"spa":(0,-8,8,12),"youtube":(3,-4,6,8)}[a.mastering]
     if a.mastering=="original":fade_in,fade_out=STYLE_PROFILES[a.preset][3:5]
+    # Preserve at least 70% of a short preview outside the fade envelopes.
+    fade_scale=min(1.0, .30*a.seconds/(fade_in+fade_out))
+    fade_in*=fade_scale;fade_out*=fade_scale
     stats={"sum_squares":0.0,"samples":0,"peak":0.0,"limited_samples":0}
     if normalize_master and shutil.disk_usage(folder).free<total*6+128*1024**2:raise RuntimeError("Insufficient space for lossless normalization master; choose Original mastering or a shorter duration")
     # Adaptive subtractive EQ: gentle band attenuation only when excessive energy
