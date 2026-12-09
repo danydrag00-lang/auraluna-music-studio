@@ -45,10 +45,16 @@ if trained_ensemble:
     parts={n:[note(v.pitch,v.start,v.end,v.velocity) for t in original.instruments if not t.is_drum and t.program==PROGRAMS[n] for v in t.notes if v.start<a.seconds] for n in names}
     if any(not ns for ns in parts.values()):
         raise RuntimeError("Missing independent trained instrument track")
+    # External expressive performer may opt out of legacy phrase shaping.
+    # This is a rendering contract, not evidence that a trained model is installed.
+    preserve_piano=os.environ.get("AURALUNA_PRESERVE_PIANO_EXPRESSION")=="1"
+    if preserve_piano and (names!=["steinway_b"] or os.environ.get("AURALUNA_TRAINED_PERFORMANCE")!="1"):
+        raise RuntimeError("Preserved piano expression requires trained solo Steinway")
     # Deterministic phrase shaping on the independent neural score.
     # Preserve pitches, chord membership and note count; no random jitter.
     if a.mood in ("luxury_spa","deep_sleep","meditation","study_focus"):
         for name,ns in parts.items():
+            if preserve_piano and name=="steinway_b":continue
             ordered=sorted(ns,key=lambda n:(n.start,n.pitch))
             groups=[]
             for n in ordered:
