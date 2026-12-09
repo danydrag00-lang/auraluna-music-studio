@@ -12,7 +12,7 @@ def install(root):
     if not (source/".git").exists():
         subprocess.run(["git","clone","https://github.com/SkyTNT/midi-model.git",str(source)],check=True)
     subprocess.run(["git","-C",str(source),"checkout","--detach",revision],check=True)
-    subprocess.run([sys.executable,"-m","pip","install","--no-cache-dir","transformers==4.46.3","peft==0.13.2","gradio==5.9.1","safetensors","tqdm","huggingface_hub"],check=True)
+    subprocess.run([sys.executable,"-m","pip","install","--no-cache-dir","transformers==4.46.3","peft==0.13.2","gradio==5.9.1","safetensors","tqdm","huggingface_hub==0.36.2","pretty_midi","pyfluidsynth"],check=True)
     from huggingface_hub import hf_hub_download
     weights=root/"weights"
     for name in ("config.json","model.safetensors"):
@@ -20,6 +20,5 @@ def install(root):
     os.environ["AURALUNA_SKYTNT_SOURCE"]=str(source)
     os.environ["AURALUNA_SKYTNT_WEIGHTS"]=str(weights/"model.safetensors")
     import torch
-    if not torch.cuda.is_available():
-        raise RuntimeError("Trained composer requires an available Kaggle GPU")
+    print("Trained composer device:", "cuda" if torch.cuda.is_available() else "cpu", flush=True)
     print("Trained model files installed; inference not yet verified",flush=True)
