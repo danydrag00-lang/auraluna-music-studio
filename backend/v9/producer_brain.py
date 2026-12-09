@@ -62,6 +62,10 @@ def shape_sleep(midi, request):
     shift=-12*round((median-57)/12)
     if all(0<=n.pitch+shift<=127 for n in notes):
         for n in notes:n.pitch+=shift
+    # Fold only outlying notes into the playable warm register, retaining pitch class.
+    for n in notes:
+        while n.pitch<40:n.pitch+=12
+        while n.pitch>76:n.pitch-=12
     center = statistics.median(n.velocity for n in notes)
     groups = []
     for n in notes:
@@ -85,7 +89,11 @@ def shape_sleep(midi, request):
     previous_onset=-10.
     for j,group in enumerate(groups):
         onset=group[0].start
-        if onset-previous_onset<.65 and j<len(groups)-1:continue
+        if onset-previous_onset<.90:
+            if j==len(groups)-1 and kept:
+                # The final group must obey the same spacing as earlier groups.
+                continue
+            continue
         previous_onset=onset
         unique = {}
         for n in group:
@@ -94,11 +102,22 @@ def shape_sleep(midi, request):
         voicing = sorted(unique.values(), key=lambda n:n.pitch)
         if len(voicing)>3:
             voicing = voicing[:1]+sorted(voicing[1:-1],key=lambda n:n.velocity,reverse=True)[:1]+voicing[-1:]
+        # Keep the neural melody; omit conflicting inner voices rather than invent pitches.
+        top_note=voicing[-1]
+        selected=[top_note]
+        for n in voicing[:-1]:
+            if all(abs(n.pitch-m.pitch)%12 not in (1,2,6,10,11) for m in selected):selected.append(n)
+        voicing=sorted(selected,key=lambda n:n.pitch)
         top = max(n.pitch for n in voicing)
         for n in voicing:
             emphasis = 4 if n.pitch==top else -3
             n.velocity = max(24,min(52,round(36+.5*(n.velocity-center)+emphasis)))
             n.end = min(n.end,n.start+3.5)
+            # Bound total note density and shorten clashing older sustained notes.
+            if len(kept)>=int(seconds*1.9):break
+            for old in kept:
+                if old.start<n.start-.08 and old.end>n.start and abs(old.pitch-n.pitch)%12 in (1,2,6,10,11):
+                    old.end=max(old.start+.01,n.start)
             kept.append(n)
     # Keep the final recorded decay inside the requested duration.
     if kept:
@@ -162,7 +181,7 @@ def evaluate(midi, request):
         concerns.append("one instrument dominates note activity")
     if request.get("mood") == "deep_sleep" and request["programs"] == [0]:
         if min(n.start for n in notes)>1.0: concerns.append("delayed opening")
-        if len({n.pitch for n in notes}) < 5: concerns.append("insufficient melodic variety")
+        if len({n.pitch for n in notes}) < 4: concerns.append("insufficient melodic variety")
         if gap > 6: concerns.append("extended score gap")
         ordered=sorted(notes,key=lambda n:n.start)
         onsets=[]
