@@ -47,10 +47,17 @@ def main():
     event_budget = int(request.get("event_budget", max(128, int(seconds*12))))
     if not 32 <= event_budget <= 4000:
         raise ValueError("Invalid event budget")
+    sampling = request.get("sampling", {})
+    temperature = float(sampling.get("temperature", .85))
+    top_p = float(sampling.get("top_p", .95))
+    top_k = int(sampling.get("top_k", 32))
+    if not .5 <= temperature <= 1.4 or not .8 <= top_p <= 1 or not 8 <= top_k <= 128:
+        raise ValueError("Invalid sampling settings")
+    print(f"Neural sampling: temperature={temperature}, top_p={top_p}, top_k={top_k}", flush=True)
     with torch.inference_mode():
         for token in upstream.generate(np.asarray(prompt, dtype=np.int64),
                 batch_size=1, max_len=min(4096, len(prompt)+event_budget),
-                temp=.85, top_p=.95, top_k=32, disable_patch_change=True,
+                temp=temperature, top_p=top_p, top_k=top_k, disable_patch_change=True,
                 disable_channels=[c for c in range(16) if c not in channels]):
             rows.append(token[0].tolist())
     raw = output_path.with_suffix(".raw.mid")
@@ -65,7 +72,7 @@ def main():
         if midi.get_end_time() < seconds*.8:
             raise RuntimeError("Model ended too early; reject rather than loop")
         if {t.program for t in midi.instruments} != set(programs):
-            raise RuntimeError("Model did not produce all requested instruments")
+            raise RuntimeError(f"Model instrument mismatch: requested={sorted(programs)}, actual={sorted({t.program for t in midi.instruments})}")
         midi.write(str(output_path))
     finally:
         raw.unlink(missing_ok=True)
