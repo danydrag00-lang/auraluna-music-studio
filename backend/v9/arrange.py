@@ -391,7 +391,7 @@ def place(x,name):
 track_quality={}
 # Dry reference path isolates artificial room and spectral processing for neural solo sleep.
 dry_sleep_piano=trained_ensemble and a.mood=="deep_sleep" and names==["steinway_b"]
-def restore_noise(x):
+def restore_noise(x, gentle=False):
     # Learn a stationary noise spectrum only from demonstrably quiet,
     # non-digital-silence frames. Never treat an entire soft musical note as noise.
     from scipy.signal import stft,istft
@@ -409,7 +409,7 @@ def restore_noise(x):
     report["profile_flatness"]=flatness
     if flatness<.12:return x,report
     # Linked stereo mask; conservative six dB ceiling and smoothing protect timbre.
-    gain=np.sqrt(np.maximum(.25,1-1.15*profile[:,None]/np.maximum(power,1e-20)))
+    gain=np.sqrt(np.maximum(.50 if gentle else .25,1-(.85 if gentle else 1.15)*profile[:,None]/np.maximum(power,1e-20)))
     gain=uniform_filter(gain,size=(3,5),mode="nearest")
     gain[f<100]=1
     _,y=istft(z*gain[None,:,:],fs=SR,nperseg=n,noverlap=n-hop)
@@ -417,7 +417,7 @@ def restore_noise(x):
     if y.shape!=x.shape or not np.isfinite(y).all():return x,report
     change=float(np.sum((y-x)**2,dtype=np.float64)/max(np.sum(x*x,dtype=np.float64),1e-20))
     report["relative_removed_energy"]=change
-    if change>.015:
+    if change>(.008 if gentle else .015):
         report["status"]="skipped_excessive_signal_change"
         return x,report
     report.update(status="applied",max_attenuation_db=float(-20*np.log10(max(gain.min(),1e-12))))
@@ -428,7 +428,9 @@ def clean_track(x,name):
     # Remove DC and subsonic rumble without cutting musical bass fundamentals.
     x=sosfilt(butter(2,22,fs=SR,btype="highpass",output="sos"),x,axis=0).astype(np.float32)
     restoration={"status":"skipped_recorded_phrase"}
-    if dry_sleep_piano and name=="steinway_b":restoration={"status":"bypassed_dry_piano_reference"}
+    if dry_sleep_piano and name=="steinway_b":
+        if os.environ.get("AURALUNA_SLEEP_DENOISE")=="gentle":x,restoration=restore_noise(x,gentle=True)
+        else:restoration={"status":"bypassed_dry_piano_reference"}
     elif name not in ("bansuri","singing_bowls"):x,restoration=restore_noise(x)
     band=sosfilt(butter(2,[200,500],fs=SR,btype="bandpass",output="sos"),x,axis=0)
     fraction=float(np.mean(band*band,dtype=np.float64))/max(float(np.mean(x*x,dtype=np.float64)),1e-12)
@@ -542,16 +544,19 @@ for name,ns in parts.items():
     mix+=x
     report[name]=len(ns)
 # Light synthetic room impulse, applied only as an effect to real samples.
-if dry_sleep_piano:
-    print("ACOUSTIC_RENDER: dry recorded Steinway; artificial room and track spectral restoration bypassed",flush=True)
+sleep_room=os.environ.get("AURALUNA_SLEEP_REVERB","off") if dry_sleep_piano else "default"
+if dry_sleep_piano and sleep_room=="off":
+    print("ACOUSTIC_RENDER: dry recorded Steinway; no artificial room",flush=True)
 else:
-    ir_t=np.arange(SR*2)/SR
+    ir_t=np.arange(SR*(1 if dry_sleep_piano else 2))/SR
     room_rng=np.random.default_rng(20261127)
-    ir=room_rng.normal(size=(len(ir_t),2))*np.exp(-ir_t/(.45 if a.mood=="deep_sleep" else .35))[:,None]
+    ir=room_rng.normal(size=(len(ir_t),2))*np.exp(-ir_t/((.20 if sleep_room=="soft" else .32) if dry_sleep_piano else (.45 if a.mood=="deep_sleep" else .35)))[:,None]
     ir[:int(.018*SR)]=0
     ir=sosfilt(butter(2,4200,fs=SR,output="sos"),ir,axis=0)
     ir/=np.sqrt(np.sum(ir*ir,axis=0))
-    for c in range(2):mix[:,c]+=(.025 if a.mood=="deep_sleep" else .035 if a.mood=="luxury_spa" else .06)*fftconvolve(mix[:,c],ir[:,c].astype(np.float32),mode="full")[:frames]
+    wet=(.012 if sleep_room=="soft" else .022) if dry_sleep_piano else (.025 if a.mood=="deep_sleep" else .035 if a.mood=="luxury_spa" else .06)
+    for c in range(2):mix[:,c]+=wet*fftconvolve(mix[:,c],ir[:,c].astype(np.float32),mode="full")[:frames]
+    if dry_sleep_piano:print("ACOUSTIC_RENDER: optional short "+sleep_room+" room effect",flush=True)
 mix=sosfilt(butter(2,25,fs=SR,btype="highpass",output="sos"),mix,axis=0).astype(np.float32)
 mix=balance(mix,-30 if a.mood=="deep_sleep" else -28,4)
 if a.nature!="none":
