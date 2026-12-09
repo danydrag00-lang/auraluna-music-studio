@@ -118,16 +118,21 @@ def produce(request, output, provider, candidates=3, timeout=300):
             path = Path(tmp)/f"candidate_{index}.mid"
             brief = dict(request,seed=(int(request.get("seed",0))+index)%(2**31))
             input_path = path.with_suffix(".json")
+            # Vary sampling across candidates and outer production retries.
+            profiles = ((.85,.95,32), (1.02,.97,64), (1.15,.98,96))
+            profile_index = (int(request.get("retry", 0)) + index) % len(profiles)
+            temperature, top_p, top_k = profiles[profile_index]
+            brief["sampling"] = dict(temperature=temperature, top_p=top_p, top_k=top_k)
             input_path.write_text(json.dumps(brief))
             try:
                 subprocess.run([sys.executable,str(provider),str(input_path),str(path)],check=True,timeout=timeout)
                 report = evaluate(pretty_midi.PrettyMIDI(str(path)),brief)
-                report.update(candidate=index,seed=brief["seed"])
+                report.update(candidate=index,seed=brief["seed"],sampling=brief["sampling"])
                 reports.append(report)
                 if report["eligible"] and (winner is None or report["score"]>winner[0]):
                     winner = (report["score"],path,index)
             except (ValueError,OSError,RuntimeError,subprocess.SubprocessError) as exc:
-                reports.append({"candidate":index,"error":str(exc)})
+                reports.append({"candidate":index,"seed":brief["seed"],"sampling":brief["sampling"],"error":str(exc)})
         if winner is None:
             raise RuntimeError("No trained candidate passed eligibility: " + json.dumps(reports))
         # A minimum proxy score is a configurable engineering gate, not listening approval.
