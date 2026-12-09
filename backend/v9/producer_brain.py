@@ -60,7 +60,8 @@ def shape_sleep(midi, request):
     # Move whole performance by octaves, never change its pitch classes.
     median=statistics.median(n.pitch for n in notes)
     shift=-12*round((median-57)/12)
-    for n in notes:n.pitch=max(0,min(127,n.pitch+shift))
+    if all(0<=n.pitch+shift<=127 for n in notes):
+        for n in notes:n.pitch+=shift
     center = statistics.median(n.velocity for n in notes)
     groups = []
     for n in notes:
@@ -102,7 +103,8 @@ def shape_sleep(midi, request):
     # Keep the final recorded decay inside the requested duration.
     if kept:
         final=max(kept,key=lambda n:n.end)
-        final.end=min(seconds,max(final.end,seconds-.6))
+        # Never fill a long empty ending by holding one key indefinitely.
+        final.end=min(seconds,final.start+4.0,max(final.end,seconds-.6))
     # End a previous key before its next attack; different pitches may overlap.
     last = {}
     for n in sorted(kept,key=lambda n:n.start):
