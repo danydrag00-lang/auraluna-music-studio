@@ -74,7 +74,13 @@ if trained_ensemble:
                     original_duration=n.end-n.start
                     base=42 if a.mood=="deep_sleep" else 52
                     emphasis=(1 if sustained else (2 if n.pitch==top else -2))
-                    n.velocity=int(np.clip(base+.65*(n.velocity-center)+8*arc-4+emphasis,24,72))
+                    if a.mood=="deep_sleep" and name=="steinway_b":
+                        # Retain the neural performance; gently favour the melody over low accompaniment.
+                        emphasis=2 if n.pitch==top and len(g)>1 else 0
+                        bass_trim=2 if n.pitch<52 else 0
+                        n.velocity=int(np.clip(center+.85*(n.velocity-center)+emphasis-bass_trim+2*arc-1,24,65))
+                    else:
+                        n.velocity=int(np.clip(base+.65*(n.velocity-center)+8*arc-4+emphasis,24,72))
                     start=min(a.seconds-.005,max(0.,n.start+offset))
                     end=min(a.seconds,start+original_duration)
                     if sustained and len(g)==1 and next_time>n.start+.10:
