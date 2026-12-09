@@ -50,7 +50,7 @@ def library_entry(job):
 def library():
     return sorted((item for folder in (ROOT/"jobs").iterdir() if folder.is_dir() and (item:=library_entry(folder.name)) is not None),key=lambda x:x["created"],reverse=True)
 
-def run_job(r):
+def run_job(r,prompt=""):
     global PROCESS
     try:
         log=ROOT/"logs"/(r["job"]+".log")
@@ -68,8 +68,8 @@ def run_job(r):
                 report=json.loads((folder/"completed.json").read_text())
                 if report["quality"]["release_verification"]["status"]!="verified" or not (folder/"music.m4a").is_file():raise RuntimeError("Release verification failed")
                 try:
-                    (folder/"local_metadata.json").write_text(json.dumps(dict(prompt=r["prompt"],elapsed=round(time.monotonic()-STATE["started"],1))))
-                except OSError as exc:print("Library metadata warning:",exc,flush=True)
+                    (folder/"local_metadata.json").write_text(json.dumps(dict(prompt=prompt,elapsed=round(time.monotonic()-STATE["started"],1))))
+                except (OSError,ValueError,TypeError) as exc:print("Library metadata warning:",exc,flush=True)
                 STATE.update(state="COMPLETE",artisticApproval=False)
     except Exception as e:
         with LOCK:STATE.update(state="FAILED",error=str(e))
@@ -156,7 +156,7 @@ class Handler(BaseHTTPRequestHandler):
                 if not re.search(r"sleep|bedtime|piano",prompt,re.I) or re.search(r"\b(harp|flute|cello|guitar|rain|ocean|forest|bansuri|drums|vocals|singing)\b",prompt,re.I):raise ValueError("Local beta supports solo acoustic sleep piano only. No other instruments or ambience.")
                 r=normalize(dict(engine="trained",preset="deep_sleep",instruments=["steinway_b"],nature="none",seconds=data["seconds"],format="m4a",aac_mode="balanced",mastering="sleep",variations=1,job=uuid.uuid4().hex,prompt=prompt))
                 STATE.clear();STATE.update(state="RUNNING",job=r["job"],started=time.monotonic(),seconds=r["seconds"])
-                threading.Thread(target=run_job,args=(r,),daemon=True).start()
+                threading.Thread(target=run_job,args=(r,prompt),daemon=True).start()
                 return self.send_json(dict(STATE),202)
         except Exception as e:self.send_json({"error":str(e)},400)
 if __name__=="__main__":
