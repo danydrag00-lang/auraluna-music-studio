@@ -32,6 +32,24 @@ def setup():
 ENV=None
 def job_folder():
     return ROOT/"jobs"/STATE["job"]/"variation_1"
+def library_entry(job):
+    if not re.fullmatch(r"[A-Za-z0-9]{1,48}",job):return None
+    folder=ROOT/"jobs"/job/"variation_1"
+    audio=folder/"music.m4a"
+    try:
+        report=json.loads((folder/"completed.json").read_text())
+        if report["quality"]["release_verification"]["status"]!="verified" or not audio.is_file() or not audio.stat().st_size:return None
+        item=dict(job=job,seconds=report["seconds"],created=audio.stat().st_mtime,bytes=audio.stat().st_size)
+        try:
+            meta=json.loads((folder/"local_metadata.json").read_text())
+            item.update(prompt=meta.get("prompt",""),elapsed=meta.get("elapsed"))
+        except (OSError,ValueError):pass
+        return item
+    except (OSError,ValueError,KeyError,TypeError):return None
+
+def library():
+    return sorted((item for folder in (ROOT/"jobs").iterdir() if folder.is_dir() and (item:=library_entry(folder.name)) is not None),key=lambda x:x["created"],reverse=True)
+
 def run_job(r):
     global PROCESS
     try:
@@ -49,6 +67,9 @@ def run_job(r):
                 folder=job_folder()
                 report=json.loads((folder/"completed.json").read_text())
                 if report["quality"]["release_verification"]["status"]!="verified" or not (folder/"music.m4a").is_file():raise RuntimeError("Release verification failed")
+                try:
+                    (folder/"local_metadata.json").write_text(json.dumps(dict(prompt=r["prompt"],elapsed=round(time.monotonic()-STATE["started"],1))))
+                except OSError as exc:print("Library metadata warning:",exc,flush=True)
                 STATE.update(state="COMPLETE",artisticApproval=False)
     except Exception as e:
         with LOCK:STATE.update(state="FAILED",error=str(e))
@@ -58,15 +79,17 @@ def run_job(r):
             STATE["finished"]=time.monotonic()
 HTML="""<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>Auraluna Local Studio</title><style>
 body{background:#101014;color:#eee;font:16px system-ui;max-width:720px;margin:60px auto;padding:20px}textarea,select,button{font:inherit;border:1px solid #555;border-radius:9px;padding:12px;color:#eee;background:#202025}textarea{width:95%;min-height:100px}button{background:#a51e40;cursor:pointer;margin:12px 8px 12px 0}button:disabled{opacity:.45}pre{white-space:pre-wrap;color:#aaa;font-size:12px;max-height:220px;overflow:auto}a{color:#ff8eab}audio{width:100%}
-</style><h1>Auraluna Music Studio</h1><p>Local neural piano · Mac · no Kaggle</p><p>Experimental solo Steinway deep sleep. Prompts must describe quiet piano sleep music; other instruments and ambience are not supported in this release.</p><textarea id=p>Create peaceful deep sleep music with warm acoustic piano, soft melodies and gentle dynamics.</textarea><p><label>Duration <select id=d><option value=30>30-second test</option><option value=60>1 minute</option><option value=1800>30 minutes (experimental)</option><option value=3600>60 minutes (experimental)</option></select></label></p><button id=g>Generate Music</button><button id=c>Stop</button><p id=s>Ready</p><p id=timing aria-live="polite">Elapsed: —</p><progress id=progress max=100 value=0 style="width:100%"></progress><div id=o></div><pre id=l></pre><script>
+</style><h1>Auraluna Music Studio</h1><p>Local neural piano · Mac · no Kaggle</p><p>Experimental solo Steinway deep sleep. Prompts must describe quiet piano sleep music; other instruments and ambience are not supported in this release.</p><textarea id=p>Create peaceful deep sleep music with warm acoustic piano, soft melodies and gentle dynamics.</textarea><p><label>Duration <select id=d><option value=30>30-second test</option><option value=60>1 minute</option><option value=1800>30 minutes (experimental)</option><option value=3600>60 minutes (experimental)</option></select></label></p><button id=g>Generate Music</button><button id=c>Stop</button><p id=s>Ready</p><p id=timing aria-live="polite">Elapsed: —</p><progress id=progress max=100 value=0 style="width:100%"></progress><div id=o></div><pre id=l></pre><hr><h2>My Music Library</h2><button id=refresh>Refresh library</button><p id=library-status>Loading saved music…</p><div id=library></div><script>
 const token="__TOKEN__",q=id=>document.getElementById(id);
 async function api(path,body){let r=await fetch(path,{method:body===undefined?'GET':'POST',headers:{'Content-Type':'application/json','X-Auraluna-Token':token},...(body===undefined?{}:{body:JSON.stringify(body)})});let j=await r.json();if(!r.ok)throw Error(j.error||'Request failed');return j}
 let last='';
+async function loadLibrary(){try{const j=await api('/library');q('library-status').textContent=j.items.length+' verified saved productions';const rows=j.items.map(t=>{const row=document.createElement('section');row.style.cssText='border-bottom:1px solid #444;padding:16px 0';const h=document.createElement('strong');h.textContent='Deep Sleep Piano · '+fmt(t.seconds);const detail=document.createElement('p');detail.textContent=new Date(t.created*1000).toLocaleString()+' · '+(t.bytes/1e6).toFixed(1)+' MB'+(typeof t.elapsed==='number'?' · Generated in '+fmt(t.elapsed):'');const desc=document.createElement('p');desc.textContent=t.prompt||'Previously generated music';const a=document.createElement('audio');a.controls=true;a.preload='none';a.src='/audio/'+t.job;const b=document.createElement('a');b.href=a.src;b.download='auraluna-'+t.job+'.m4a';b.textContent='Download music';row.append(h,detail,desc,a,b);return row});q('library').replaceChildren(...rows)}catch(e){q('library-status').textContent=e.message}}
+q('refresh').onclick=loadLibrary;
 const fmt=n=>{n=Math.max(0,Math.floor(n));return [Math.floor(n/3600),Math.floor(n%3600/60),n%60].map(x=>String(x).padStart(2,'0')).join(':')};
-async function poll(){try{let j=await api('/status');q('s').textContent=j.state+(j.error?' · '+j.error:'');q('g').disabled=['RUNNING','STOPPING'].includes(j.state);q('c').disabled=j.state!=='RUNNING';q('l').textContent=j.log||'';q('timing').textContent='Elapsed: '+(j.elapsed==null?'—':fmt(j.elapsed))+(j.totalSections?' · Sections: '+j.completedSections+'/'+j.totalSections:'')+(j.remaining!=null?' · Estimated composition remaining: '+fmt(j.remaining):j.state==='RUNNING'?' · Estimating from completed sections…':'');q('progress').value=j.state==='COMPLETE'?100:j.totalSections?Math.min(99,100*j.completedSections/j.totalSections):0;if(j.state==='COMPLETE'&&last!==j.job){last=j.job;let a=document.createElement('audio');a.controls=true;a.src='/audio/'+j.job;let b=document.createElement('a');b.href=a.src;b.download='auraluna-'+j.job+'.m4a';b.textContent='Download music';q('o').replaceChildren(a,b);}}catch(e){q('s').textContent=e.message}}
+async function poll(){try{let j=await api('/status');q('s').textContent=j.state+(j.error?' · '+j.error:'');q('g').disabled=['RUNNING','STOPPING'].includes(j.state);q('c').disabled=j.state!=='RUNNING';q('l').textContent=j.log||'';q('timing').textContent='Elapsed: '+(j.elapsed==null?'—':fmt(j.elapsed))+(j.totalSections?' · Sections: '+j.completedSections+'/'+j.totalSections:'')+(j.remaining!=null?' · Estimated composition remaining: '+fmt(j.remaining):j.state==='RUNNING'?' · Estimating from completed sections…':'');q('progress').value=j.state==='COMPLETE'?100:j.totalSections?Math.min(99,100*j.completedSections/j.totalSections):0;if(j.state==='COMPLETE'&&last!==j.job){last=j.job;let a=document.createElement('audio');a.controls=true;a.src='/audio/'+j.job;let b=document.createElement('a');b.href=a.src;b.download='auraluna-'+j.job+'.m4a';b.textContent='Download music';q('o').replaceChildren(a,b);await loadLibrary();}}catch(e){q('s').textContent=e.message}}
 q('g').onclick=async()=>{q('g').disabled=true;try{await api('/generate',{prompt:q('p').value,seconds:Number(q('d').value)});q('o').replaceChildren();await poll()}catch(e){q('s').textContent=e.message;q('g').disabled=false}};
 q('c').onclick=async()=>{try{await api('/stop',{});await poll()}catch(e){q('s').textContent=e.message}};
-setInterval(poll,2500);poll();
+setInterval(poll,2500);poll();loadLibrary();
 </script>"""
 class Handler(BaseHTTPRequestHandler):
     def send_json(self,data,status=200):
@@ -79,14 +102,15 @@ class Handler(BaseHTTPRequestHandler):
         if path=="/":
             b=HTML.replace("__TOKEN__",TOKEN).encode();self.send_response(200);self.send_header("Content-Type","text/html; charset=utf-8");self.send_header("Cache-Control","no-store");self.send_header("X-Frame-Options","DENY");self.send_header("Content-Length",str(len(b)));self.end_headers();self.wfile.write(b);return
         if path.startswith("/audio/"):
-            with LOCK:
-                if STATE["state"]!="COMPLETE" or path!="/audio/"+STATE.get("job",""):return self.send_json({"error":"Not available"},404)
-                f=job_folder()/"music.m4a"
+            job=path.removeprefix("/audio/")
+            if not library_entry(job):return self.send_json({"error":"Not available"},404)
+            f=ROOT/"jobs"/job/"variation_1"/"music.m4a"
             self.send_response(200);self.send_header("Content-Type","audio/mp4");self.send_header("Content-Length",str(f.stat().st_size));self.send_header("Cross-Origin-Resource-Policy","same-origin");self.end_headers()
             import shutil
             with f.open("rb") as stream:shutil.copyfileobj(stream,self.wfile)
             return
         if not self.authorized():return self.send_json({"error":"Unauthorized"},403)
+        if path=="/library":return self.send_json({"items":library()})
         if path=="/status":
             with LOCK: result=dict(STATE)
             if result.get("job"):
