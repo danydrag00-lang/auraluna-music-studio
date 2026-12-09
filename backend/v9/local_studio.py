@@ -62,9 +62,10 @@ def compile_prompt(prompt):
     if re.search(r"\b(harp|flute|cello|guitar|rain|ocean|forest|bansuri|drums|vocals|singing)\b",cleaned,re.I):
         raise ValueError("Local beta supports solo acoustic sleep piano only")
     explicit=re.search(r"\b(\d{2,3})\s*bpm\b",prompt,re.I)
-    bpm=int(explicit.group(1)) if explicit else 44
+    soft=bool(re.search(r"\b(?:soft piano|soft acoustic piano|very soft|felt(?:-like)? piano|delicate|featherlight|ultra soft)\b",cleaned,re.I))
+    bpm=int(explicit.group(1)) if explicit else (40 if soft else 44)
     if not 35<=bpm<=60:raise ValueError("Sleep piano supports 35–60 BPM")
-    touch="gentle" if re.search(r"\b(?:very soft|delicate|featherlight|ultra soft)\b",cleaned,re.I) else "expressive"
+    touch="gentle" if soft else "expressive"
     return {"brief":DEFAULT_BRIEF,"bpm":bpm,"touch":touch,"scope":"Local keyword controls; not a language model"}
 
 def failure_reason(job,code):
@@ -125,7 +126,7 @@ def run_job(r,prompt="",profile=None):
             STATE["finished"]=time.monotonic()
 HTML="""<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>Auraluna Local Studio</title><style>
 body{background:#101014;color:#eee;font:16px system-ui;max-width:720px;margin:60px auto;padding:20px}textarea,select,button{font:inherit;border:1px solid #555;border-radius:9px;padding:12px;color:#eee;background:#202025}textarea{width:95%;min-height:100px}button{background:#a51e40;cursor:pointer;margin:12px 8px 12px 0}button:disabled{opacity:.45}pre{white-space:pre-wrap;color:#aaa;font-size:12px;max-height:220px;overflow:auto}a{color:#ff8eab}audio{width:100%}
-</style><h1>Auraluna Music Studio</h1><p>Local neural piano · automatic sleep profile · Mac · no Kaggle</p><p>Experimental solo Steinway deep sleep. Prompts must describe quiet piano sleep music; other instruments and ambience are not supported in this release.</p><textarea id=p>Deep sleep piano</textarea><p><label>Duration <select id=d><option value=30>30-second test</option><option value=60>1 minute</option><option value=1800>30 minutes (experimental)</option><option value=3600>60 minutes (experimental)</option></select></label></p><p><label>Noise reduction <select id=nr><option value=gentle>Gentle (recommended)</option><option value=off>Off</option></select></label></p><p><label>Reverb <select id=rv><option value=off>Natural dry piano</option><option value=soft>Soft room</option><option value=warm>Warm room</option></select></label></p><button id=g>Generate Music</button><button id=c>Stop</button><p id=s>Ready</p><p id=profile></p><p id=timing aria-live="polite">Elapsed: —</p><progress id=progress max=100 value=0 style="width:100%"></progress><div id=o></div><pre id=l></pre><hr><h2>My Music Library</h2><button id=refresh>Refresh library</button><p id=library-status>Loading saved music…</p><div id=library></div><script>
+</style><h1>Auraluna Music Studio</h1><p>Local neural piano · automatic sleep profile · Mac · no Kaggle</p><p>Experimental solo Steinway deep sleep. Prompts must describe quiet piano sleep music; other instruments and ambience are not supported in this release.</p><textarea id=p>Soft piano for deep sleep</textarea><p><label>Duration <select id=d><option value=30>30-second test</option><option value=60>1 minute</option><option value=1800>30 minutes (experimental)</option><option value=3600>60 minutes (experimental)</option></select></label></p><p><label>Piano touch <select id=touch><option value=auto>Automatic from prompt</option><option value=gentle>Soft acoustic piano</option><option value=expressive>Natural expressive piano</option></select></label></p><p><label>Noise reduction <select id=nr><option value=gentle>Gentle (recommended)</option><option value=off>Off</option></select></label></p><p><label>Reverb <select id=rv><option value=off>Natural dry piano</option><option value=soft>Soft room</option><option value=warm>Warm room</option></select></label></p><button id=g>Generate Music</button><button id=c>Stop</button><p id=s>Ready</p><p id=profile></p><p id=timing aria-live="polite">Elapsed: —</p><progress id=progress max=100 value=0 style="width:100%"></progress><div id=o></div><pre id=l></pre><hr><h2>My Music Library</h2><button id=refresh>Refresh library</button><p id=library-status>Loading saved music…</p><div id=library></div><script>
 const token="__TOKEN__",q=id=>document.getElementById(id);
 async function api(path,body){let r=await fetch(path,{method:body===undefined?'GET':'POST',headers:{'Content-Type':'application/json','X-Auraluna-Token':token},...(body===undefined?{}:{body:JSON.stringify(body)})});let j=await r.json();if(!r.ok)throw Error(r.status===403?'Session expired. Refresh this page to reconnect.':j.error||'Request failed');return j}
 let last='';
@@ -133,7 +134,7 @@ async function loadLibrary(){try{const j=await api('/library');q('library-status
 q('refresh').onclick=loadLibrary;
 const fmt=n=>{n=Math.max(0,Math.floor(n));return [Math.floor(n/3600),Math.floor(n%3600/60),n%60].map(x=>String(x).padStart(2,'0')).join(':')};
 async function poll(){try{let j=await api('/status');q('s').textContent=j.state+(j.error?' · '+j.error:'')+(j.job?' · ID '+j.job:'');q('g').disabled=['RUNNING','STOPPING'].includes(j.state);q('c').disabled=j.state!=='RUNNING';q('l').textContent=j.log||'';q('profile').textContent=j.profile?'Applied profile: '+j.profile.bpm+' BPM · '+j.profile.touch+' touch · noise reduction: '+j.profile.denoise+' · reverb: '+j.profile.reverb+' · '+j.profile.brief:'';q('timing').textContent='Elapsed: '+(j.elapsed==null?'—':fmt(j.elapsed))+(j.totalSections?' · Sections: '+j.completedSections+'/'+j.totalSections:'')+(j.remaining!=null?' · Estimated composition remaining: '+fmt(j.remaining):j.state==='RUNNING'?(j.totalSections&&j.completedSections===j.totalSections?' · Mastering and export':' · Estimating from completed sections…'):'');q('progress').value=j.state==='COMPLETE'?100:j.totalSections?Math.min(99,100*j.completedSections/j.totalSections):0;if(j.state==='COMPLETE'&&last!==j.job){last=j.job;let a=document.createElement('audio');a.controls=true;a.src='/audio/'+j.job;let b=document.createElement('a');b.href=a.src;b.download='auraluna-'+j.job+'.m4a';b.textContent='Download music';q('o').replaceChildren(a,b);await loadLibrary();}}catch(e){q('s').textContent=e.message}}
-q('g').onclick=async()=>{q('g').disabled=true;try{await api('/generate',{prompt:q('p').value,seconds:Number(q('d').value),denoise:q('nr').value,reverb:q('rv').value});q('o').replaceChildren();await poll()}catch(e){q('s').textContent=e.message;q('g').disabled=false}};
+q('g').onclick=async()=>{q('g').disabled=true;try{await api('/generate',{prompt:q('p').value,seconds:Number(q('d').value),denoise:q('nr').value,reverb:q('rv').value,touch:q('touch').value});q('o').replaceChildren();await poll()}catch(e){q('s').textContent=e.message;q('g').disabled=false}};
 q('c').onclick=async()=>{try{await api('/stop',{});await poll()}catch(e){q('s').textContent=e.message}};
 setInterval(poll,2500);poll();loadLibrary();
 </script>"""
@@ -191,6 +192,10 @@ class Handler(BaseHTTPRequestHandler):
                 if PROCESS is not None or STATE["state"] in ("RUNNING","STOPPING"):return self.send_json({"error":"Production active"},409)
                 prompt=data.get("prompt","")
                 profile=compile_prompt(prompt)
+                touch=data.get("touch","auto")
+                if touch not in ("auto","gentle","expressive"):raise ValueError("Invalid piano touch")
+                if touch!="auto":profile["touch"]=touch
+                if touch=="gentle" and not re.search(r"\b\d{2,3}\s*bpm\b",prompt,re.I):profile["bpm"]=40
                 profile.update(denoise=data.get("denoise","gentle"),reverb=data.get("reverb","off"))
                 if profile["denoise"] not in ("gentle","off") or profile["reverb"] not in ("off","soft","warm"):raise ValueError("Invalid audio effect setting")
                 r=normalize(dict(engine="trained",preset="deep_sleep",bpm=profile["bpm"],instruments=["steinway_b"],nature="none",seconds=data["seconds"],format="m4a",aac_mode="balanced",mastering="sleep",variations=1,job=uuid.uuid4().hex,prompt=prompt))
