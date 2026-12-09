@@ -16,6 +16,7 @@ def main():
     p.add_argument("--weights", required=True)
     p.add_argument("--expansion", required=True)
     p.add_argument("--seconds", type=int, default=15, choices=range(15, 121))
+    p.add_argument("--format", choices=("wav", "flac", "mp3", "m4a"), default="m4a")
     a = p.parse_args()
     env = dict(os.environ, AURALUNA_ROOT=str(Path(a.root).resolve()),
                AURALUNA_SKYTNT_SOURCE=str(Path(a.source).resolve()),
@@ -29,7 +30,7 @@ def main():
            "--engine", "trained", "--preset", "luxury_spa",
            "--instruments", "steinway_b,concert_harp,cello_section",
            "--nature", "none", "--seconds", str(a.seconds),
-           "--format", "wav", "--mastering", "spa", "--max-sections", "10", "--job", job]
+           "--format", a.format, "--mastering", "spa", "--max-sections", "10", "--job", job]
     subprocess.run(cmd, env=env, check=True)
     folder = Path(a.root) / "jobs" / job
     reports = []
@@ -48,9 +49,11 @@ def main():
     output = path.parent / data["file"]
     if not output.is_file():
         raise FileNotFoundError(output)
-    import soundfile as sf
-    info = sf.info(output)
-    if info.samplerate != 48000 or info.channels != 2 or info.frames != a.seconds * 48000:
+    if output.suffix != "." + a.format:
+        raise RuntimeError("Unexpected export format")
+    probe = json.loads(subprocess.check_output(["ffprobe", "-v", "error", "-select_streams", "a:0", "-show_entries", "stream=sample_rate,channels,duration", "-of", "json", str(output)], text=True))["streams"][0]
+    tolerance = 0.1 if a.format in ("m4a", "mp3") else 1/48000
+    if int(probe["sample_rate"]) != 48000 or int(probe["channels"]) != 2 or abs(float(probe["duration"])-a.seconds) > tolerance:
         raise RuntimeError("Unexpected export properties")
     print(json.dumps({"status": "technical_acceptance_passed", "file": str(output),
                       "report": str(path), "artistic_approval": False}, indent=2))
