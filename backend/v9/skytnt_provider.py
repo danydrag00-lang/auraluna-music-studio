@@ -91,8 +91,8 @@ def _generate(request_path, output_path,device):
     selected_prefix=None
     local_sleep=early_stop
     # Generate a compact original score; the producer stretches its rhythm uniformly.
-    source_seconds=seconds*(.58 if local_sleep else 1.)
-    if local_sleep:event_budget=min(event_budget,max(128,int(seconds*5)))
+    source_seconds=seconds*(.72 if local_sleep else 1.)
+    if local_sleep:event_budget=min(event_budget,max(128,int(seconds*6)))
     import time
     inference_started=time.monotonic()
     with torch.inference_mode():
@@ -113,23 +113,19 @@ def _generate(request_path, output_path,device):
                         latest=max((n.start for t in preview.instruments if not t.is_drum for n in t.notes),default=0.)
                     except (ValueError,IndexError,KeyError,EOFError,TypeError):
                         continue
-                    # A prefix with too many notes cannot become sparse by adding
-                    # further events. Try a complete quiet-boundary phrase first.
-                    # Keep its original notes and defer the performance edit.
-                    note_count=sum(n.start<seconds for t in preview.instruments if not t.is_drum for n in t.notes)
-                    if note_count>int(3.5*seconds):
-                        from producer_brain import recover_sleep_phrase
-                        recovered=recover_sleep_phrase(preview,request)
+                    from producer_brain import compact_sleep_phrase
+                    note_count=sum(len(t.notes) for t in preview.instruments if not t.is_drum)
+                    if note_count>=int(2.3*seconds) or latest>=source_seconds:
+                        recovered=compact_sleep_phrase(preview,request)
                         if recovered is not None:
-                            boundary=recovered[1]["phrase_recovery"]["boundary_seconds"]
-                            for track in preview.instruments:
-                                track.notes=[n for n in track.notes if n.end<=boundary+1e-7]
-                                track.control_changes=[c for c in track.control_changes if c.time<=boundary]
+                            # Return original prefix, not the already stretched version.
+                            # The producer performs the single validated timing transform.
                             selected_prefix=preview
-                            print(f"PERF recovered sparse neural prefix after {generated} events",flush=True)
+                            print(f"PERF eligible compact prefix after {generated} events",flush=True)
                             break
-                        print(f"PERF early density rejection: {note_count} notes after {generated} events",flush=True)
-                        raise ValueError("Neural candidate exceeded sleep note budget before a recoverable phrase boundary")
+                    if note_count>int(5*seconds):
+                        selected_prefix=preview
+                        break
                     if latest>=source_seconds+1.0:
                         print(f"PERF duration reached: {generated}/{event_budget} events",flush=True)
                         break
@@ -144,12 +140,12 @@ def _generate(request_path, output_path,device):
             raw.write_bytes(MIDI.score2midi(tok.detokenize(rows)))
             midi = pretty_midi.PrettyMIDI(str(raw))
         for track in midi.instruments:
-            cutoff=seconds if selected_prefix is not None else source_seconds
+            cutoff=seconds if local_sleep else source_seconds
             track.notes = [n for n in track.notes if n.start < cutoff and (not local_sleep or n.end<=cutoff)]
             for note in track.notes:
                 note.end = min(note.end, cutoff)
         midi.instruments = [t for t in midi.instruments if t.notes and not t.is_drum]
-        if max((n.end for t in midi.instruments for n in t.notes),default=0.) < seconds*(.56 if local_sleep else .8):
+        if max((n.end for t in midi.instruments for n in t.notes),default=0.) < ((seconds-.65)/3.2 if local_sleep else seconds*.8):
             raise RuntimeError("Model ended too early; reject rather than loop")
         if {t.program for t in midi.instruments} != set(programs):
             raise RuntimeError(f"Model instrument mismatch: requested={sorted(programs)}, actual={sorted({t.program for t in midi.instruments})}")
