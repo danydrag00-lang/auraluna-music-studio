@@ -45,6 +45,27 @@ def phrase_repetition(tracks, seconds):
     return {"max_match":best,"lag_seconds":best_lag,
             "method":"quantised program/pitch/onset recurrence"}
 
+def shape_sleep(midi, request):
+    """Sparse performance edit of neural notes; no invented pitches."""
+    if request.get("mood") != "deep_sleep" or request["programs"] != [0]:
+        return
+    for track in midi.instruments:
+        if track.is_drum or track.program != 0:
+            continue
+        ordered = sorted(track.notes, key=lambda n:(n.start, -n.pitch))
+        kept = []
+        last = -10.
+        for n in ordered:
+            if n.start-last < .85:
+                continue
+            n.velocity = max(28, min(45, round(36+(n.velocity-64)*.22)))
+            n.end = min(n.end, n.start+2.2)
+            if n.end <= n.start:
+                continue
+            kept.append(n)
+            last = n.start
+        track.notes = kept
+
 def evaluate(midi, request):
     seconds = float(request["seconds"])
     profile = PROFILES.get(request.get("mood"), PROFILES["luxury_spa"])
@@ -81,6 +102,8 @@ def evaluate(midi, request):
     balance_penalty = max(0.0, dominant - .65) if len(counts) > 1 else 0.0
     density_ratio = density / profile["density"]
     concerns = []
+    if request.get("mood") == "deep_sleep" and request["programs"] == [0] and density > 1.25:
+        concerns.append("excessive solo sleep note density")
     if density_ratio > 2.5 and request.get("mood") in ("deep_sleep", "peaceful_piano"):
         concerns.append("excessive note density for sleep")
     if len(counts) > 1 and dominant > .85:
@@ -126,7 +149,16 @@ def produce(request, output, provider, candidates=3, timeout=300):
             input_path.write_text(json.dumps(brief))
             try:
                 subprocess.run([sys.executable,str(provider),str(input_path),str(path)],check=True,timeout=timeout)
-                report = evaluate(pretty_midi.PrettyMIDI(str(path)),brief)
+                midi = pretty_midi.PrettyMIDI(str(path))
+                original_report = evaluate(midi, brief)
+                shape_sleep(midi, brief)
+                report = evaluate(midi,brief)
+                if original_report["phrase_repetition"]["max_match"] >= .80 and brief["seconds"] >= 30:
+                    report["concerns"].append("original neural score excessively repetitive")
+                    report["eligible"] = False
+                report["original_neural_density"] = original_report["density"]
+                report["sleep_performance_edit"] = brief.get("mood") == "deep_sleep" and brief["programs"] == [0]
+                midi.write(str(path))
                 report.update(candidate=index,seed=brief["seed"],sampling=brief["sampling"])
                 reports.append(report)
                 if report["eligible"] and (winner is None or report["score"]>winner[0]):
