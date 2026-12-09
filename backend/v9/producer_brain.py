@@ -12,7 +12,7 @@ import tempfile
 from pathlib import Path
 
 PROFILES = {
-    "deep_sleep": {"density": 2.0, "velocity": 48, "gap": 8.0},
+    "deep_sleep": {"density": 1.3, "velocity": 48, "gap": 8.0},
     "peaceful_piano": {"density": 2.0, "velocity": 48, "gap": 8.0},
     "meditation": {"density": 3.0, "velocity": 55, "gap": 8.0},
     "luxury_spa": {"density": 3.5, "velocity": 58, "gap": 6.0},
@@ -57,28 +57,52 @@ def shape_sleep(midi, request):
     offset=max(0.,notes[0].start-.15)
     for n in notes:
         n.start-=offset;n.end-=offset
+    # Move whole performance by octaves, never change its pitch classes.
+    median=statistics.median(n.pitch for n in notes)
+    shift=-12*round((median-57)/12)
+    for n in notes:n.pitch=max(0,min(127,n.pitch+shift))
     center = statistics.median(n.velocity for n in notes)
     groups = []
     for n in notes:
         if not groups or n.start-groups[-1][0].start > .055:
             groups.append([])
         groups[-1].append(n)
-    # Keep harmony, bass and melodic top voice. Remove only duplicate attacks.
-    kept = []
+    # Retain neural chord groups, but spread rapid phrases over the available time.
+    seconds=float(request["seconds"])
+    first=groups[0][0].start
+    last_onset=groups[-1][0].start
+    available=max(.1,seconds-1.4-first)
+    stretch=min(1.6,available/max(.1,last_onset-first))
+    stretch=max(1.,stretch)
     for group in groups:
+        for n in group:
+            duration=n.end-n.start
+            n.start=min(seconds-.2,first+(n.start-first)*stretch)
+            n.end=min(seconds,n.start+max(.4,duration*stretch))
+    # Keep harmony, bass and melodic top voice. Thin only hurried attacks.
+    kept = []
+    previous_onset=-10.
+    for j,group in enumerate(groups):
+        onset=group[0].start
+        if onset-previous_onset<.65 and j<len(groups)-1:continue
+        previous_onset=onset
         unique = {}
         for n in group:
             if n.pitch not in unique or n.velocity > unique[n.pitch].velocity:
                 unique[n.pitch] = n
         voicing = sorted(unique.values(), key=lambda n:n.pitch)
-        if len(voicing)>5:
-            voicing = voicing[:1]+sorted(voicing[1:-1],key=lambda n:n.velocity,reverse=True)[:3]+voicing[-1:]
+        if len(voicing)>3:
+            voicing = voicing[:1]+sorted(voicing[1:-1],key=lambda n:n.velocity,reverse=True)[:1]+voicing[-1:]
         top = max(n.pitch for n in voicing)
         for n in voicing:
             emphasis = 4 if n.pitch==top else -3
-            n.velocity = max(26,min(66,round(43+.65*(n.velocity-center)+emphasis)))
+            n.velocity = max(24,min(52,round(36+.5*(n.velocity-center)+emphasis)))
             n.end = min(n.end,n.start+3.5)
             kept.append(n)
+    # Keep the final recorded decay inside the requested duration.
+    if kept:
+        final=max(kept,key=lambda n:n.end)
+        final.end=min(seconds,max(final.end,seconds-.6))
     # End a previous key before its next attack; different pitches may overlap.
     last = {}
     for n in sorted(kept,key=lambda n:n.start):
@@ -128,7 +152,7 @@ def evaluate(midi, request):
     balance_penalty = max(0.0, dominant - .65) if len(counts) > 1 else 0.0
     density_ratio = density / profile["density"]
     concerns = []
-    if request.get("mood") == "deep_sleep" and request["programs"] == [0] and density > 3.5:
+    if request.get("mood") == "deep_sleep" and request["programs"] == [0] and density > 2.0:
         concerns.append("excessive solo sleep note density")
     if density_ratio > 2.5 and request.get("mood") in ("deep_sleep", "peaceful_piano"):
         concerns.append("excessive note density for sleep")
@@ -138,6 +162,25 @@ def evaluate(midi, request):
         if min(n.start for n in notes)>1.0: concerns.append("delayed opening")
         if len({n.pitch for n in notes}) < 5: concerns.append("insufficient melodic variety")
         if gap > 6: concerns.append("extended score gap")
+        ordered=sorted(notes,key=lambda n:n.start)
+        onsets=[]
+        for n in ordered:
+            if not onsets or n.start-onsets[-1]>.08:onsets.append(n.start)
+        intervals=[b-a for a,b in zip(onsets,onsets[1:])]
+        if len(onsets)/seconds>1.25:concerns.append("rapid melodic attacks")
+        if intervals and sum(d<.45 for d in intervals)/len(intervals)>.15:concerns.append("hurried phrasing")
+        if sum(not 40<=n.pitch<=76 for n in notes)/len(notes)>.10:concerns.append("extreme piano register")
+        # Measure persistent close seconds and tritones, not fleeting passing notes.
+        overlap=harsh=0.
+        for i,n in enumerate(ordered):
+            for m in ordered[i+1:]:
+                if m.start>=n.end:break
+                d=min(n.end,m.end)-m.start
+                if d<.15:continue
+                overlap+=d
+                if abs(n.pitch-m.pitch)%12 in (1,2,6,10,11):harsh+=d
+        if overlap and harsh/overlap>.25:concerns.append("persistent dissonant overlap")
+        if seconds-max(n.end for n in notes)>1.5:concerns.append("premature ending")
     recurrence = phrase_repetition(tracks, seconds)
     if seconds >= 30 and recurrence["max_match"] >= .80:
         concerns.append("excessive repeated multi-instrument note pattern")
