@@ -53,6 +53,10 @@ def shape_sleep(midi, request):
     notes = sorted([n for t in tracks for n in t.notes], key=lambda n:(n.start,n.pitch))
     if not notes:
         return
+    # Remove unintended leading model silence without changing relative phrasing.
+    offset=max(0.,notes[0].start-.15)
+    for n in notes:
+        n.start-=offset;n.end-=offset
     center = statistics.median(n.velocity for n in notes)
     groups = []
     for n in notes:
@@ -72,7 +76,7 @@ def shape_sleep(midi, request):
         top = max(n.pitch for n in voicing)
         for n in voicing:
             emphasis = 4 if n.pitch==top else -3
-            n.velocity = max(28,min(62,round(43+.45*(n.velocity-center)+emphasis)))
+            n.velocity = max(26,min(66,round(43+.65*(n.velocity-center)+emphasis)))
             n.end = min(n.end,n.start+3.5)
             kept.append(n)
     # End a previous key before its next attack; different pitches may overlap.
@@ -131,6 +135,7 @@ def evaluate(midi, request):
     if len(counts) > 1 and dominant > .85:
         concerns.append("one instrument dominates note activity")
     if request.get("mood") == "deep_sleep" and request["programs"] == [0]:
+        if min(n.start for n in notes)>1.0: concerns.append("delayed opening")
         if len({n.pitch for n in notes}) < 5: concerns.append("insufficient melodic variety")
         if gap > 6: concerns.append("extended score gap")
     recurrence = phrase_repetition(tracks, seconds)
