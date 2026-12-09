@@ -84,6 +84,37 @@ def shape_sleep(midi, request):
     for t in tracks:
         t.control_changes=[c for c in t.control_changes if c.number!=64]
 
+def recover_sleep_phrase(midi, request):
+    """Select a complete shorter phrase at a quiet score boundary, then
+    uniformly stretch it. Never delete individual melody or chord notes."""
+    import copy
+    if request.get("mood")!="deep_sleep" or request["programs"]!=[0]:
+        return None
+    seconds=float(request["seconds"])
+    notes=sorted((n for t in midi.instruments for n in t.notes),key=lambda n:n.start)
+    if len(notes)/seconds<=3.5:return None
+    # Find actual gaps after all currently sounding notes have ended.
+    cursor=0.; boundaries=[]
+    for i,n in enumerate(notes):
+        if i and n.start-cursor>=.08 and .60*seconds<=cursor<=.94*seconds and 1.7<=i/seconds<=3.3:
+            boundaries.append((cursor,n.start-cursor,i))
+        cursor=max(cursor,n.end)
+    # Prefer a clear phrase break and density close to the sleep target.
+    boundaries.sort(key=lambda b:(abs(b[2]/seconds-2.3)-min(b[1],1.)*.25,-b[0]))
+    for end,gap,count in boundaries[:8]:
+        phrase=copy.deepcopy(midi)
+        for t in phrase.instruments:
+            t.notes=[n for n in t.notes if n.end<=end+1e-7]
+            t.control_changes=[c for c in t.control_changes if c.time<=end]
+        try:
+            shape_sleep(phrase,request)
+            report=evaluate(phrase,request)
+        except (ValueError,RuntimeError):continue
+        if report["eligible"] and report["score"]>=75:
+            report["phrase_recovery"]={"source_notes":len(notes),"retained_notes":count,"boundary_seconds":end,"scope":"Complete prefix at a silent score boundary; uniform timing stretch"}
+            return phrase,report
+    return None
+
 def evaluate(midi, request):
     seconds = float(request["seconds"])
     profile = PROFILES.get(request.get("mood"), PROFILES["luxury_spa"])
@@ -185,7 +216,7 @@ def produce(request, output, provider, candidates=3, timeout=300):
             # Vary sampling across candidates and outer production retries.
             profiles = ((.85,.95,32), (1.02,.97,64), (1.15,.98,96))
             if brief.get("mood")=="deep_sleep" and brief["programs"]==[0]:
-                profiles=((.78,.93,32),(.88,.95,48),(.98,.96,64))
+                profiles=((.72,.92,24),(.78,.93,32),(.85,.94,40),(.92,.95,48))
             profile_index = (int(request.get("retry", 0)) + index) % len(profiles)
             temperature, top_p, top_k = profiles[profile_index]
             brief["sampling"] = dict(temperature=temperature, top_p=top_p, top_k=top_k)
@@ -198,8 +229,13 @@ def produce(request, output, provider, candidates=3, timeout=300):
                     subprocess.run([sys.executable,str(provider),str(input_path),str(path)],check=True,timeout=timeout)
                 midi = pretty_midi.PrettyMIDI(str(path))
                 original_report = evaluate(midi, brief)
-                shape_sleep(midi, brief)
-                report = evaluate(midi,brief)
+                recovered=recover_sleep_phrase(midi,brief)
+                if recovered is not None:
+                    midi,report=recovered
+                    print("Recovered complete neural phrase at a quiet boundary",flush=True)
+                else:
+                    shape_sleep(midi, brief)
+                    report = evaluate(midi,brief)
                 if original_report["phrase_repetition"]["max_match"] >= .80 and brief["seconds"] >= 30:
                     report["concerns"].append("original neural score excessively repetitive")
                     report["eligible"] = False
