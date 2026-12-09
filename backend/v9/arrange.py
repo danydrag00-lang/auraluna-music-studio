@@ -383,6 +383,8 @@ def place(x,name):
     x[:,0]*=math.sqrt(1-pan);x[:,1]*=math.sqrt(1+pan)
     return x
 track_quality={}
+# Dry reference path isolates artificial room and spectral processing for neural solo sleep.
+dry_sleep_piano=trained_ensemble and a.mood=="deep_sleep" and names==["steinway_b"]
 def restore_noise(x):
     # Learn a stationary noise spectrum only from demonstrably quiet,
     # non-digital-silence frames. Never treat an entire soft musical note as noise.
@@ -420,7 +422,8 @@ def clean_track(x,name):
     # Remove DC and subsonic rumble without cutting musical bass fundamentals.
     x=sosfilt(butter(2,22,fs=SR,btype="highpass",output="sos"),x,axis=0).astype(np.float32)
     restoration={"status":"skipped_recorded_phrase"}
-    if name not in ("bansuri","singing_bowls"):x,restoration=restore_noise(x)
+    if dry_sleep_piano and name=="steinway_b":restoration={"status":"bypassed_dry_piano_reference"}
+    elif name not in ("bansuri","singing_bowls"):x,restoration=restore_noise(x)
     band=sosfilt(butter(2,[200,500],fs=SR,btype="bandpass",output="sos"),x,axis=0)
     fraction=float(np.mean(band*band,dtype=np.float64))/max(float(np.mean(x*x,dtype=np.float64)),1e-12)
     cut=0.
@@ -518,7 +521,7 @@ for name,ns in parts.items():
     elif name in ("steinway_b","concert_harp","orchestral_flute","cello_section"):
         from expansion_render import render
         controls=[c for inst in original.instruments if not inst.is_drum and inst.program==0 for c in inst.control_changes if c.number==64] if name=="steinway_b" and os.environ.get("AURALUNA_TRAINED_PERFORMANCE")=="1" else None
-        x=render(os.environ["AURALUNA_EXPANSION"],{"steinway_b":"steinway_b","concert_harp":"concert_harp","orchestral_flute":"flute","cello_section":"cello"}[name],ns,frames,rng,pedal_controls=controls,solo_sleep=trained_ensemble and a.mood=="deep_sleep" and names==["steinway_b"])
+        x=render(os.environ["AURALUNA_EXPANSION"],{"steinway_b":"steinway_b","concert_harp":"concert_harp","orchestral_flute":"flute","cello_section":"cello"}[name],ns,frames,rng,pedal_controls=(controls or None) if dry_sleep_piano else controls,solo_sleep=dry_sleep_piano)
     elif name in ("nylon_guitar","upright_piano","steel_guitar"):
         if not os.environ.get("AURALUNA_ACOUSTIC_V2"):raise RuntimeError("Premium acoustic dataset required")
         from acoustic_v2_render import render
@@ -533,13 +536,16 @@ for name,ns in parts.items():
     mix+=x
     report[name]=len(ns)
 # Light synthetic room impulse, applied only as an effect to real samples.
-ir_t=np.arange(SR*2)/SR
-room_rng=np.random.default_rng(20261127)
-ir=room_rng.normal(size=(len(ir_t),2))*np.exp(-ir_t/(.45 if a.mood=="deep_sleep" else .35))[:,None]
-ir[:int(.018*SR)]=0
-ir=sosfilt(butter(2,4200,fs=SR,output="sos"),ir,axis=0)
-ir/=np.sqrt(np.sum(ir*ir,axis=0))
-for c in range(2):mix[:,c]+=(.025 if a.mood=="deep_sleep" else .035 if a.mood=="luxury_spa" else .06)*fftconvolve(mix[:,c],ir[:,c].astype(np.float32),mode="full")[:frames]
+if dry_sleep_piano:
+    print("ACOUSTIC_RENDER: dry recorded Steinway; artificial room and track spectral restoration bypassed",flush=True)
+else:
+    ir_t=np.arange(SR*2)/SR
+    room_rng=np.random.default_rng(20261127)
+    ir=room_rng.normal(size=(len(ir_t),2))*np.exp(-ir_t/(.45 if a.mood=="deep_sleep" else .35))[:,None]
+    ir[:int(.018*SR)]=0
+    ir=sosfilt(butter(2,4200,fs=SR,output="sos"),ir,axis=0)
+    ir/=np.sqrt(np.sum(ir*ir,axis=0))
+    for c in range(2):mix[:,c]+=(.025 if a.mood=="deep_sleep" else .035 if a.mood=="luxury_spa" else .06)*fftconvolve(mix[:,c],ir[:,c].astype(np.float32),mode="full")[:frames]
 mix=sosfilt(butter(2,25,fs=SR,btype="highpass",output="sos"),mix,axis=0).astype(np.float32)
 mix=balance(mix,-30 if a.mood=="deep_sleep" else -28,4)
 if a.nature!="none":
