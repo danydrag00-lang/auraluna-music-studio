@@ -64,7 +64,7 @@ def seed_for(*parts):return int(hashlib.sha256(":".join(map(str,(creative_seed,*
 if not job_id.isalnum():p.error("Job ID must be alphanumeric")
 job=ROOT/"jobs"/job_id; job.mkdir(parents=True,exist_ok=True)
 manifest=job/"job.json"
-config={"quality_revision":50,"mastering":a.mastering,"seed_variation":a.seed_variation,"seed":creative_seed,"aac_mode":a.aac_mode,"tuning":a.tuning,"nature_layers":a.nature_layers,"composition":a.composition,"engine":a.engine,"preset":a.preset,"seconds":a.seconds,"format":a.format,"variations":a.variations}
+config={"quality_revision":51,"mastering":a.mastering,"seed_variation":a.seed_variation,"seed":creative_seed,"aac_mode":a.aac_mode,"tuning":a.tuning,"nature_layers":a.nature_layers,"composition":a.composition,"engine":a.engine,"preset":a.preset,"seconds":a.seconds,"format":a.format,"variations":a.variations}
 if a.bpm is not None:config['bpm']=a.bpm
 # Optional local performer; absent by default to preserve current production.
 pianist=None
@@ -390,7 +390,11 @@ for v in range(1,a.variations+1):
                         env["AURALUNA_PRODUCER_CONCERNS"]=json.dumps(concerns)
                         print("Audio review retry:",", ".join(concerns),flush=True)
                         continue
-                    review["status"]="review_required" if concerns else "heuristic_checks_passed"
+                    # Never checkpoint a failed section as a successful render.
+                    if concerns:
+                        (folder/f"section_{i:04d}_rejected.json").write_text(json.dumps(review,indent=2))
+                        raise RuntimeError("Rendered section rejected: "+ "; ".join(concerns))
+                    review["status"]="heuristic_checks_passed"
                     del audio
 
                     if pitch_ratio!=1:
@@ -774,7 +778,8 @@ for v in range(1,a.variations+1):
     elif loud["true_peak_dbtp"]>true_peak_limit:failures.append("true peak exceeds delivery limit")
     if longest_quiet>20*SR:failures.append("extended near-silence")
     if any(value==0 for value in quality["instrument_coverage"].values()):failures.append("missing instrument")
-    if any(x.get("status")!="heuristic_checks_passed" for x in quality["render_review"].values()):failures.append("unresolved rendered-section concerns")
+    for key,review in quality["render_review"].items():
+        if review.get("status")!="heuristic_checks_passed":failures.append("section "+key+": "+("; ".join(review.get("concerns",[])) or "missing successful review"))
     if mood and len(quality["render_review"])!=count:failures.append("missing section review")
     if stats["limited_samples"]>stats["samples"]*.01:failures.append("frequent peak limiting")
     if a.mastering=="sleep" and loud["status"]=="measured":
