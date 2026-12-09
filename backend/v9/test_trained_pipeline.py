@@ -29,7 +29,7 @@ def main():
            "--engine", "trained", "--preset", "luxury_spa",
            "--instruments", "steinway_b,concert_harp,cello_section",
            "--nature", "none", "--seconds", str(a.seconds),
-           "--format", "wav", "--mastering", "spa", "--job", job]
+           "--format", "wav", "--mastering", "spa", "--max-sections", "10", "--job", job]
     subprocess.run(cmd, env=env, check=True)
     folder = Path(a.root) / "jobs" / job
     reports = []
