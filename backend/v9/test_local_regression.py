@@ -21,4 +21,61 @@ class Regression(unittest.TestCase):
         self.assertTrue(all(0<=n.start<n.end<=30 for n in notes))
         self.assertTrue(all(abs((notes[i].start-notes[0].start)-(before[i][1]-before[0][1])*(notes[-1].start-notes[0].start)/28)<1e-6 for i in range(len(notes))))
         self.assertTrue(evaluate(midi,req)["eligible"])
+class StudioRegression(unittest.TestCase):
+    def test_section_progress(self):
+        import tempfile
+        from pathlib import Path
+        from local_studio import section_progress
+        with tempfile.TemporaryDirectory() as temp:
+            p=Path(temp)/"job.log"
+            self.assertIsNone(section_progress(p))
+            p.write_text("Variation 1: section 1/65 saved\nVariation 1: section 2/65 saved\n")
+            self.assertEqual(section_progress(p),(2,65))
+
+    def test_failure_reason_and_library(self):
+        import tempfile,json
+        from pathlib import Path
+        from unittest.mock import patch
+        import local_studio as s
+        with tempfile.TemporaryDirectory() as temp, patch.object(s,"ROOT",Path(temp)):
+            folder=Path(temp)/"jobs"/"testjob"/"variation_1"
+            folder.mkdir(parents=True)
+            (folder/"section_0000_rejected.json").write_text(json.dumps({"concerns":["excessive note overlap"]}))
+            self.assertEqual(s.failure_reason("testjob",1),"excessive note overlap")
+            self.assertEqual(s.library(),[])
+            (folder/"music.m4a").write_bytes(b"fixture")
+            (folder/"completed.json").write_text(json.dumps({"seconds":30,"quality":{"release_verification":{"status":"verified"}}}))
+            self.assertEqual(s.library()[0]["job"],"testjob")
+            self.assertIsNone(s.library_entry("../testjob"))
+
+    def test_http_status_and_origin(self):
+        import http.client,threading,json
+        from unittest.mock import patch
+        import local_studio as s
+        from http.server import ThreadingHTTPServer
+        with ThreadingHTTPServer(("127.0.0.1",0),s.Handler) as server:
+            port=server.server_address[1]
+            worker=threading.Thread(target=server.serve_forever,daemon=True)
+            worker.start()
+            try:
+                with patch.object(s,"PORT",port),patch.object(s,"ORIGIN",f"http://127.0.0.1:{port}"):
+                    conn=http.client.HTTPConnection("127.0.0.1",port,timeout=5)
+                    conn.request("GET","/status")
+                    response=conn.getresponse()
+                    self.assertEqual(response.status,403)
+                    response.read()
+                    conn.request("GET","/status",headers={"X-Auraluna-Token":s.TOKEN})
+                    response=conn.getresponse()
+                    self.assertEqual(response.status,200)
+                    self.assertEqual(json.loads(response.read())["state"],"IDLE")
+                    conn.request("POST","/stop",body="{}",headers={"X-Auraluna-Token":s.TOKEN,"Origin":"https://example.com"})
+                    response=conn.getresponse()
+                    self.assertEqual(response.status,403)
+                    response.read()
+                    conn.close()
+            finally:
+                server.shutdown()
+                worker.join(timeout=5)
+
 if __name__=="__main__":unittest.main()
+
