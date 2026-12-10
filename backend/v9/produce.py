@@ -260,7 +260,8 @@ for v in range(1,a.variations+1):
                         from trained_instruments import PROGRAMS
                         midi=isolated/"productions"/f"candidate_{attempt}"/"arrangement.mid"
                         midi.parent.mkdir(parents=True,exist_ok=True)
-                        trained_report=choose_candidate({"programs":[PROGRAMS[n] for n in instruments.split(",")],"seconds":section_seconds,"bpm":a.bpm or STYLE_PROFILES[a.preset][0] or 60,"mood":a.preset,"retry":trial,"seed":seed_for(musical_v,i,trial,"trained")%2**31},midi,HERE/"skytnt_provider.py",candidates=1 if local_long else 2,timeout=900)
+                        context_path=folder/f"section_{i-1:04d}.mid" if i>0 and local_long else None
+                        trained_report=choose_candidate({"previous_midi":str(context_path) if context_path and context_path.is_file() else None,"programs":[PROGRAMS[n] for n in instruments.split(",")],"seconds":section_seconds,"bpm":a.bpm or STYLE_PROFILES[a.preset][0] or 60,"mood":a.preset,"retry":trial,"seed":seed_for(musical_v,i,trial,"trained")%2**31},midi,HERE/"skytnt_provider.py",candidates=1 if local_long else 2,timeout=900)
                         env["AURALUNA_TRAINED_ENSEMBLE"]="1"
                         env["AURALUNA_TRAINED_PERFORMANCE"]="1"
                     else:
@@ -276,7 +277,7 @@ for v in range(1,a.variations+1):
                     similarities=[melodic_similarity(fingerprint,x.get("fingerprint",{})) for k,x in state["sections"].items() if k!=key]
                     maximum=max((x for x in similarities if x is not None),default=None)
                     # Retry highly similar independent sections, but never reject legitimate recurring themes.
-                    if (a.engine=="aria" or a.composition=="independent") and maximum is not None and maximum>.85 and attempt<min(5,max_attempts-1):
+                    if not local_long and (a.engine=="aria" or a.composition=="independent") and maximum is not None and maximum>.85 and attempt<min(5,max_attempts-1):
                         print(f"Variation {v}: retrying similar section ({maximum:.2f})",flush=True)
                         env["AURALUNA_MOTIF_SEED"]=str(seed_for(musical_v,i,attempt+1,"motif"))
                         continue
