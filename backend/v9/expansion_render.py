@@ -118,15 +118,19 @@ def cached_piano(path,digest,pitch,measured,soft):
     root=os.environ.get("AURALUNA_SAMPLE_CACHE")
     def prepare():
         x=piano_pitch(path,digest,pitch,measured,dry=True)
-        if not soft:return x
+        # Stable dry acoustic tone: reduce sub-bass rumble and bright hammer ringing.
+        x=sosfilt(_RUMBLE_FILTER,x,axis=0)
         upper=sosfilt(_SOFT_FILTER,x,axis=0)
-        return (x-(1-10**(-2/20))*upper).astype(np.float32)
+        x=x-(1-10**(-3/20))*upper
+        # Narrow stereo gently, without modulation or artificial doubling.
+        mid=x.mean(axis=1,keepdims=True)
+        return (mid+.65*(x-mid)).astype(np.float32)
     if not root:return prepare()
     try:
         folder=Path(root)
         folder.mkdir(mode=0o700,parents=True,exist_ok=True)
         stat=Path(path).stat()
-        key=hashlib.sha256(json.dumps(["acoustic-cache-v1",digest,stat.st_size,stat.st_mtime_ns,pitch,measured,soft,SR,np.__version__]).encode()).hexdigest()
+        key=hashlib.sha256(json.dumps(["acoustic-cache-v2-smooth",digest,stat.st_size,stat.st_mtime_ns,pitch,measured,soft,SR,np.__version__]).encode()).hexdigest()
         dest=folder/(key+".npy")
         if dest.is_file():
             try:
@@ -165,7 +169,8 @@ def soft_piano_pitch(path,digest,pitch,measured):
 def dry_piano_pitch(path,digest,pitch,measured):
     return cached_piano(path,digest,pitch,measured,False)
 
-_SOFT_FILTER=butter(1,2600,fs=SR,btype="highpass",output="sos")
+_RUMBLE_FILTER=butter(2,32,fs=SR,btype="highpass",output="sos")
+_SOFT_FILTER=butter(1,2200,fs=SR,btype="highpass",output="sos")
 
 def dynamic(r):
     d=r["dynamic_label"]
@@ -218,7 +223,7 @@ def render(root,bank,notes,frames,rng,pedal_controls=None,solo_sleep=False):
     if solo_sleep and bank=="steinway_b" and pedal_controls is None:
         # Do not truncate a chord at the next simultaneous attack.
         harmonic_ends=piano_pedal_releases(ordered)
-        pedal_ends=[min(frames/SR,harmonic_ends[i],n.end+(.65 if n.pitch<60 else .45)) for i,n in enumerate(ordered)]
+        pedal_ends=[min(frames/SR,harmonic_ends[i],n.end+(.28 if n.pitch<60 else .32)) for i,n in enumerate(ordered)]
     next_same={};reattacks={}
     if bank=="steinway_b":
         for i in range(len(ordered)-1,-1,-1):
@@ -252,9 +257,9 @@ def render(root,bank,notes,frames,rng,pedal_controls=None,solo_sleep=False):
             x=soft_piano_pitch(path,r["id"],n.pitch,r["measured_midi"]) if gentle else (dry_piano_pitch(path,r["id"],n.pitch,r["measured_midi"]) if solo_sleep else piano_pitch(path,r["id"],n.pitch,r["measured_midi"]))
             # Preserve the recorded decay, with a register-dependent release.
             # Shorten same-key tails at a reattack rather than stacking voices.
-            release=.35 if pedal_controls is not None else ((.75 if n.pitch<60 else .55) if solo_sleep else (1.45 if n.pitch<60 else 1.15))
+            release=.35 if pedal_controls is not None else ((.32 if n.pitch<60 else .36) if solo_sleep else (1.45 if n.pitch<60 else 1.15))
             end=min(frames,start+len(x),round(pedal_ends[i]*SR))
-            if i in reattacks:end=min(end,round((reattacks[i]+(.02 if solo_sleep else .06))*SR))
+            if i in reattacks:end=min(end,round((reattacks[i]+(0. if solo_sleep else .06))*SR))
             length=end-start
             if length<=0:continue
             y=x[:length].copy()
@@ -272,9 +277,9 @@ def render(root,bank,notes,frames,rng,pedal_controls=None,solo_sleep=False):
         # retaining the recorded hammer transient rather than synthesizing it.
         attack=(.012+.018*max(0.,min(1.,(48-n.velocity)/24))) if bank=="steinway_b" else (.09 if sustained else .008)
         if solo_sleep and bank=="steinway_b":attack=.008+.010*max(0.,min(1.,(48-n.velocity)/24))
-        if gentle:
-            # Soft tone already applied to the cached recording.
-            attack=.018+.008*max(0.,min(1.,(48-n.velocity)/24))
+        if solo_sleep and bank=="steinway_b":
+            # Gentle fade prevents a sharp attack; no synthetic vibrato or modulation.
+            attack=.022+.010*max(0.,min(1.,(48-n.velocity)/24))
         a=min(length//2,int(attack*SR))
         b=min(length//2,int(release*SR))
         if a:y[:a]*=(.5-.5*np.cos(np.linspace(0,np.pi,a)))[:,None]
