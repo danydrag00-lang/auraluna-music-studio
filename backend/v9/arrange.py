@@ -31,7 +31,11 @@ out.mkdir(exist_ok=True)
 rng=np.random.default_rng(int(os.environ["AURALUNA_PERFORMANCE_SEED"]) if "AURALUNA_PERFORMANCE_SEED" in os.environ else None)
 original=pm.PrettyMIDI(str(src))
 notes=sorted([n for i in original.instruments if not i.is_drum for n in i.notes if n.start<a.seconds],key=lambda n:n.start)
-if not notes or max(n.end for n in notes)<a.seconds*.8: raise RuntimeError("Source MIDI too short")
+# Master-score windows may contain genuine rests and final padding.
+master_window=os.environ.get("AURALUNA_MASTER_SCORE_WINDOW")=="1"
+if not notes:raise RuntimeError("Source MIDI contains no notes")
+if not master_window and max(n.end for n in notes)<a.seconds*.8:
+    raise RuntimeError("Source MIDI too short")
 frames=a.seconds*SR
 def note(p,s,e,v):
     return pm.Note(int(v),int(p),float(s),float(min(e,a.seconds)))
