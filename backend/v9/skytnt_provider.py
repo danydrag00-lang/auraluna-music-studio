@@ -71,6 +71,31 @@ def _generate(request_path, output_path,device):
     prompt.append(tok.event2tokens(["set_tempo", 0, 0, 0, bpm]))
     for i, (channel, program) in enumerate(zip(channels, programs)):
         prompt.append(tok.event2tokens(["patch_change", 0, 0, i+1, channel, program]))
+    context_end=0.
+    previous=request.get("previous_midi")
+    if previous:
+        # Use actual accepted notes as the model's autoregressive context.
+        # Encode a short tail in the upstream MIDI tokenizer's native format.
+        prior=pretty_midi.PrettyMIDI(previous)
+        tail=pretty_midi.PrettyMIDI(initial_tempo=bpm,resolution=480)
+        inst=pretty_midi.Instrument(program=0)
+        end=max(n.end for t in prior.instruments for n in t.notes)
+        start=max(0.,end-9.)
+        for t in prior.instruments:
+            for n in t.notes:
+                if n.start>=start:
+                    inst.notes.append(pretty_midi.Note(n.velocity,n.pitch,n.start-start,n.end-start))
+        if inst.notes:
+            import io
+            tail.instruments.append(inst)
+            buf=io.BytesIO();tail.write(buf)
+            encoded=tok.tokenize(MIDI.midi2score(buf.getvalue()))
+            prompt=[list(row) for row in encoded]
+            while prompt and prompt[-1][0] in (tok.eos_id,tok.pad_id):prompt.pop()
+            # Decode the exact tokenised prefix to establish its time origin.
+            prefix=pretty_midi.PrettyMIDI(io.BytesIO(MIDI.score2midi(tok.detokenize(prompt))))
+            context_end=max(n.end for t in prefix.instruments for n in t.notes)
+            print(f"Neural continuation: {len(inst.notes)} context notes, {context_end:.2f}s",flush=True)
     rows = list(prompt)
     seed = int(request.get("seed", 0)) % (2**31)
     torch.manual_seed(seed)
@@ -110,6 +135,10 @@ def _generate(request_path, output_path,device):
                     import io
                     try:
                         preview=pretty_midi.PrettyMIDI(io.BytesIO(MIDI.score2midi(tok.detokenize(rows))))
+                        if context_end:
+                            for t in preview.instruments:
+                                t.notes=[n for n in t.notes if n.start>=context_end-.005]
+                                for n in t.notes:n.start=max(0.,n.start-context_end);n.end-=context_end
                         latest=max((n.start for t in preview.instruments if not t.is_drum for n in t.notes),default=0.)
                     except (ValueError,IndexError,KeyError,EOFError,TypeError):
                         continue
@@ -139,6 +168,10 @@ def _generate(request_path, output_path,device):
         else:
             raw.write_bytes(MIDI.score2midi(tok.detokenize(rows)))
             midi = pretty_midi.PrettyMIDI(str(raw))
+            if context_end:
+                for t in midi.instruments:
+                    t.notes=[n for n in t.notes if n.start>=context_end-.005]
+                    for n in t.notes:n.start=max(0.,n.start-context_end);n.end-=context_end
         for track in midi.instruments:
             cutoff=seconds if local_sleep else source_seconds
             track.notes = [n for n in track.notes if n.start < cutoff and (not local_sleep or n.end<=cutoff)]
