@@ -32,7 +32,10 @@ jobs:
           from pathlib import Path
           p=Path(os.environ["PRIVATE_DIR"])
           try:
-              d=json.loads(os.environ["SOFT_PIANO_CHECKPOINT"])
+              raw=os.environ["SOFT_PIANO_CHECKPOINT"].strip().lstrip("\\ufeff")
+              try: d=json.loads(raw)
+              except json.JSONDecodeError: raise ValueError("Invalid JSON; paste the complete checkpoint file")
+              if not isinstance(d,dict) or not all(k in d for k in ("model","report")): raise ValueError("Expected checkpoint with model and report objects")
               m,r=d["model"],d["report"]
               assert m["architecture"]=="9-10-4 tanh MLP"
               assert r["license"]=="CC-BY-4.0"
@@ -42,8 +45,12 @@ jobs:
               for k,n in [("b1",10),("b2",4),("baseline",4),("scales",4)]:
                   assert len(m[k])==n and all(math.isfinite(v) for v in m[k])
               assert min(m["scales"])>0
+          except ValueError as e:
+              # Never print secret contents or arbitrary exception values.
+              allowed={"Invalid JSON; paste the complete checkpoint file","Expected checkpoint with model and report objects"}
+              raise SystemExit(str(e) if str(e) in allowed else "Checkpoint contains invalid values") from None
           except Exception:
-              raise SystemExit("Checkpoint failed validation") from None
+              raise SystemExit("Checkpoint schema, dimensions, licence or validation metrics did not match expected model") from None
           checkpoint=p/"soft_piano_experimental_v1.json"
           checkpoint.write_text(json.dumps(d,separators=(",",":")))
           def digest(f): return hashlib.sha256(f.read_bytes()).hexdigest()
