@@ -206,7 +206,7 @@ class Handler(BaseHTTPRequestHandler):
                 if touch not in ("auto","gentle","expressive"):raise ValueError("Invalid piano touch")
                 if touch!="auto":profile["touch"]=touch
                 if touch=="gentle" and not re.search(r"\b\d{2,3}\s*bpm\b",prompt,re.I):profile["bpm"]=40
-                profile.update(denoise=data.get("denoise","gentle"),reverb=data.get("reverb","off"))
+                profile.update(denoise=data.get("denoise","off"),reverb=data.get("reverb","off"))
                 if profile["denoise"] not in ("gentle","off") or profile["reverb"] not in ("off","soft","warm"):raise ValueError("Invalid audio effect setting")
                 r=normalize(dict(engine="trained",preset="deep_sleep",bpm=profile["bpm"],instruments=["steinway_b"],nature="none",seconds=data["seconds"],format="m4a",aac_mode="balanced",mastering="sleep",variations=1,job=uuid.uuid4().hex,prompt=prompt))
                 STATE.clear();STATE.update(state="RUNNING",job=r["job"],started=time.monotonic(),seconds=r["seconds"],profile=profile,request=r,prompt=prompt,resumable=True,resume=0)
