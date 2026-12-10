@@ -104,7 +104,8 @@ def compact_sleep_phrase(midi, request):
         if count>int(3.3*seconds):break
         if count<max(8,int(.65*seconds)) or boundary-first<(seconds-.65)/3.2:continue
         choices.append((abs(count/seconds-2.3),boundary,count))
-    for _,boundary,count in sorted(choices)[:16]:
+    reference,previous=continuity_context(request)
+    for _,boundary,count in sorted(choices)[:24]:
         phrase=copy.deepcopy(midi)
         for t in phrase.instruments:
             t.notes=[n for n in t.notes if n.start<boundary-1e-7]
@@ -114,6 +115,12 @@ def compact_sleep_phrase(midi, request):
             shape_sleep(phrase,dict(request,compact_neural_phrase=True))
             report=evaluate(phrase,request)
         except (ValueError,RuntimeError):continue
+        if request.get("continuous_music"):
+            alignment=align_section_register(phrase,previous)
+            if alignment["changed"]:report=evaluate(phrase,request)
+            review=continuity_review(phrase,reference,previous)
+            report["concerns"].extend(review["concerns"])
+            report["eligible"]=not report["concerns"]
         if report["eligible"] and report["score"]>=75:
             report["phrase_recovery"]={"source_notes":len(notes),"retained_notes":count,"boundary_seconds":boundary,"scope":"Complete onset groups with boundary release and uniform stretching; no invented notes"}
             return phrase,report
@@ -335,6 +342,12 @@ def align_boundary_phrase(midi,previous,before):
     after=abs(musical_identity(midi)["upper_voice"][0]-target)
     return {"octave_shift":0,"changed":True,"before":before,"after":after,"method":"opening_phrase_octave","opening_shift":shift,"notes_shifted":i}
 
+def continuity_context(request):
+    if not request.get("continuous_music"):return None,None
+    if not request.get("reference_midi") and not request.get("previous_midi"):return None,None
+    import pretty_midi
+    return tuple(musical_identity(pretty_midi.PrettyMIDI(request[k])) if request.get(k) else None for k in ("reference_midi","previous_midi"))
+
 def continuity_review(midi,reference=None,previous=None):
     current=musical_identity(midi)
     ref=reference or current
@@ -376,7 +389,7 @@ def produce(request, output, provider, candidates=3, timeout=300):
             # Vary sampling across candidates and outer production retries.
             profiles = ((.85,.95,32), (1.02,.97,64), (1.15,.98,96))
             if brief.get("mood")=="deep_sleep" and brief["programs"]==[0]:
-                profiles=((.72,.92,24),(.78,.93,32),(.85,.94,40),(.92,.95,48))
+                profiles=((.78,.93,32),(.92,.95,48),(1.05,.97,64),(1.15,.98,80))
             profile_index = (int(request.get("retry", 0)) + index) % len(profiles)
             temperature, top_p, top_k = profiles[profile_index]
             brief["sampling"] = dict(temperature=temperature, top_p=top_p, top_k=top_k)
