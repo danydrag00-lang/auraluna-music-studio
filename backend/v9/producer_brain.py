@@ -276,6 +276,15 @@ def continuity_review(midi,reference=None,previous=None):
     if jump is not None and jump>19:concerns.append("abrupt upper voice register change at section boundary")
     return {"identity":current,"reference_root":ref["root"],"reference_mode":ref["mode"],"outside_key_duration_fraction":outside,"boundary_upper_voice_jump":jump,"concerns":concerns,"scope":"MIDI harmonic and melodic continuity proxies; not listening approval"}
 
+def review_source_repetition(report,original_report,request):
+    # The delivered score is the eligibility subject. Retain raw-source
+    # diagnostics for audit, but do not reject discarded material.
+    report["original_neural_repetition"]=original_report["phrase_repetition"]
+    if request["seconds"]>=30 and report["phrase_repetition"]["max_match"]>=.80:
+        reason="excessive repeated multi-instrument note pattern"
+        if reason not in report["concerns"]:report["concerns"].append(reason)
+    report["eligible"]=not report["concerns"]
+
 def produce(request, output, provider, candidates=3, timeout=300):
     import pretty_midi
     output = Path(output).resolve()
@@ -314,9 +323,7 @@ def produce(request, output, provider, candidates=3, timeout=300):
                 else:
                     shape_sleep(midi, dict(brief,compact_neural_phrase=os.environ.get("AURALUNA_LOCAL_REUSE")=="1"))
                     report = evaluate(midi,brief)
-                if original_report["phrase_repetition"]["max_match"] >= .80 and brief["seconds"] >= 30:
-                    report["concerns"].append("original neural score excessively repetitive")
-                    report["eligible"] = False
+                review_source_repetition(report,original_report,brief)
                 if brief.get("continuous_music"):
                     reference=musical_identity(pretty_midi.PrettyMIDI(brief["reference_midi"])) if brief.get("reference_midi") else None
                     previous=musical_identity(pretty_midi.PrettyMIDI(brief["previous_midi"])) if brief.get("previous_midi") else None
@@ -337,7 +344,7 @@ def produce(request, output, provider, candidates=3, timeout=300):
             except (ValueError,OSError,RuntimeError,subprocess.SubprocessError) as exc:
                 reports.append({"candidate":index,"seed":brief["seed"],"sampling":brief["sampling"],"error":str(exc)})
         if winner is None:
-            raise RuntimeError("No trained candidate passed eligibility: " + json.dumps(reports))
+            raise RuntimeError("No trained candidate passed eligibility: " + json.dumps([{"candidate":r.get("candidate"),"score":r.get("score"),"concerns":r.get("concerns"),"error":r.get("error"),"density":r.get("density"),"seed":r.get("seed")} for r in reports]))
         # A minimum proxy score is a configurable engineering gate, not listening approval.
         if winner[0]<75:
             raise RuntimeError("No candidate passed the musical diagnostic gate")
