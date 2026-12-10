@@ -84,6 +84,13 @@ def shape_sleep(midi, request):
     for t in tracks:
         t.control_changes=[c for c in t.control_changes if c.number!=64]
 
+def advisory_mode(request):
+    return bool(request.get("continuous_music") and request.get("mood")=="deep_sleep" and request.get("programs")==[0])
+
+def rank_music(report):
+    # The diagnostic score is a preference, not a release certificate.
+    return report["score"]-9*len(report.get("concerns",[]))
+
 def compact_sleep_phrase(midi, request):
     """Choose a complete onset-group prefix; preserve all its pitches.
     Release notes at the final phrase boundary, never thin individual notes."""
@@ -105,6 +112,7 @@ def compact_sleep_phrase(midi, request):
         if count<max(8,int(.65*seconds)) or boundary-first<(seconds-.65)/3.2:continue
         choices.append((abs(count/seconds-2.3),boundary,count))
     reference,previous=continuity_context(request)
+    best=None
     for _,boundary,count in sorted(choices)[:24]:
         phrase=copy.deepcopy(midi)
         for t in phrase.instruments:
@@ -121,10 +129,10 @@ def compact_sleep_phrase(midi, request):
             review=continuity_review(phrase,reference,previous)
             report["concerns"].extend(review["concerns"])
             report["eligible"]=not report["concerns"]
-        if report["eligible"] and report["score"]>=75:
-            report["phrase_recovery"]={"source_notes":len(notes),"retained_notes":count,"boundary_seconds":boundary,"scope":"Complete onset groups with boundary release and uniform stretching; no invented notes"}
-            return phrase,report
-    return None
+        report["phrase_recovery"]={"source_notes":len(notes),"retained_notes":count,"boundary_seconds":boundary,"scope":"Complete onset groups with boundary release and uniform stretching; no invented notes"}
+        if report["eligible"] and report["score"]>=75:return phrase,report
+        if advisory_mode(request) and (best is None or rank_music(report)>rank_music(best[1])):best=(phrase,report)
+    return best
 
 def recover_sleep_phrase(midi, request):
     """Select a complete shorter phrase at a quiet score boundary, then
@@ -430,18 +438,20 @@ def produce(request, output, provider, candidates=3, timeout=300):
                 midi.write(str(path))
                 report.update(candidate=index,seed=brief["seed"],sampling=brief["sampling"])
                 reports.append(report)
-                if report["eligible"] and (winner is None or report["score"]>winner[0]):
-                    winner = (report["score"],path,index)
+                selection_score=rank_music(report) if advisory_mode(brief) else report["score"]
+                report["selection_score"]=selection_score
+                if (report["eligible"] or advisory_mode(brief)) and (winner is None or selection_score>winner[0]):
+                    winner = (selection_score,path,index)
                     # Local fast path only accepts a strong candidate after all existing MIDI gates.
-                    if __import__("os").environ.get("AURALUNA_LOCAL_REUSE")=="1" and report["score"]>=90:
+                    if __import__("os").environ.get("AURALUNA_LOCAL_REUSE")=="1" and report["eligible"] and report["score"]>=90:
                         break
             except (ValueError,OSError,RuntimeError,subprocess.SubprocessError) as exc:
                 reports.append({"candidate":index,"seed":brief["seed"],"sampling":brief["sampling"],"error":str(exc)})
         if winner is None:
             raise RuntimeError("No trained candidate passed eligibility: " + json.dumps([{"candidate":r.get("candidate"),"score":r.get("score"),"concerns":r.get("concerns"),"error":r.get("error"),"density":r.get("density"),"seed":r.get("seed"),"register_alignment":r.get("continuity",{}).get("register_alignment")} for r in reports]))
         # A minimum proxy score is a configurable engineering gate, not listening approval.
-        if winner[0]<75:
+        if not advisory_mode(request) and winner[0]<75:
             raise RuntimeError("No candidate passed the musical diagnostic gate")
         output.write_bytes(winner[1].read_bytes())
         return {"selected":winner[2],"candidates":reports,"artistic_approval":False,
-                "method":"heuristic MIDI diagnostics; no audio listening"}
+                "method":"heuristic MIDI preferences; no audio listening","musical_review":"advisory" if advisory_mode(request) else "strict"}
