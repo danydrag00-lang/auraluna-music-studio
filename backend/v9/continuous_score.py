@@ -16,6 +16,8 @@ def append_phrase(master, phrase, offset, duration):
     for n in notes:
         if 0<=n.start<min(n.end,duration):
             track.notes.append(pm.Note(n.velocity,n.pitch,offset+n.start,offset+min(n.end,duration)))
+    for t in source.instruments:
+        track.control_changes.extend(pm.ControlChange(cc.number,cc.value,offset+cc.time) for cc in t.control_changes if 0<=cc.time<duration)
     return master
 
 def render_view(master,start,duration,output):
@@ -27,6 +29,12 @@ def render_view(master,start,duration,output):
             if n.end>start and n.start<start+duration:
                 lo=max(0.,n.start-start);hi=min(duration,n.end-start)
                 if hi>lo:track.notes.append(pm.Note(n.velocity,n.pitch,lo,hi))
+    # Carry actual pedal state across render boundaries; do not synthesize pedal gestures.
+    for t in master.instruments:
+        controls=sorted((cc for cc in t.control_changes if cc.number==64),key=lambda cc:cc.time)
+        prior=[cc for cc in controls if cc.time<start]
+        if prior:track.control_changes.append(pm.ControlChange(64,prior[-1].value,0.))
+        track.control_changes.extend(pm.ControlChange(64,cc.value,cc.time-start) for cc in controls if start<=cc.time<start+duration)
     if not track.notes:raise ValueError("Empty render window")
     view.instruments.append(track)
     view.write(str(output))
