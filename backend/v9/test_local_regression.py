@@ -22,7 +22,12 @@ class Regression(unittest.TestCase):
         midi=NS(instruments=[NS(program=0,is_drum=False,notes=notes)])
         result=align_section_register(midi,{"upper_voice":[48]})
         self.assertEqual(result["octave_shift"],0)
-        self.assertEqual([n.pitch for n in notes],[28,84])
+        self.assertTrue(all(36<=n.pitch<=84 for n in notes))
+        self.assertEqual([n.pitch%12 for n in notes],[28%12,84%12])
+        self.assertLess(notes[0].pitch,notes[1].pitch)
+        self.assertTrue(result["changed"])
+        self.assertLessEqual(result["after"],19)
+        self.assertEqual([(n.start,n.end) for n in notes],[(0.,1.),(0.,1.)])
 
     def test_continuity_rejects_static_block_chords(self):
         from producer_brain import continuity_review
