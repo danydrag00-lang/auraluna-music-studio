@@ -64,7 +64,7 @@ def seed_for(*parts):return int(hashlib.sha256(":".join(map(str,(creative_seed,*
 if not job_id.isalnum():p.error("Job ID must be alphanumeric")
 job=ROOT/"jobs"/job_id; job.mkdir(parents=True,exist_ok=True)
 manifest=job/"job.json"
-config={"quality_revision":53,"mastering":a.mastering,"seed_variation":a.seed_variation,"seed":creative_seed,"aac_mode":a.aac_mode,"tuning":a.tuning,"nature_layers":a.nature_layers,"composition":a.composition,"engine":a.engine,"preset":a.preset,"seconds":a.seconds,"format":a.format,"variations":a.variations}
+config={"quality_revision":54,"mastering":a.mastering,"seed_variation":a.seed_variation,"seed":creative_seed,"aac_mode":a.aac_mode,"tuning":a.tuning,"nature_layers":a.nature_layers,"composition":a.composition,"engine":a.engine,"preset":a.preset,"seconds":a.seconds,"format":a.format,"variations":a.variations}
 if a.bpm is not None:config['bpm']=a.bpm
 if a.engine=='trained' and a.preset=='deep_sleep':
     config['sleep_effects']={k:os.environ.get('AURALUNA_SLEEP_'+k.upper(),default) for k,default in [('touch','expressive'),('denoise','off'),('reverb','off')]}
@@ -260,8 +260,11 @@ for v in range(1,a.variations+1):
                         from trained_instruments import PROGRAMS
                         midi=isolated/"productions"/f"candidate_{attempt}"/"arrangement.mid"
                         midi.parent.mkdir(parents=True,exist_ok=True)
-                        context_path=folder/f"section_{i-1:04d}.mid" if i>0 and local_long else None
-                        trained_report=choose_candidate({"previous_midi":str(context_path) if context_path and context_path.is_file() else None,"programs":[PROGRAMS[n] for n in instruments.split(",")],"seconds":section_seconds,"bpm":a.bpm or STYLE_PROFILES[a.preset][0] or 60,"mood":a.preset,"retry":trial,"seed":seed_for(musical_v,i,trial,"trained")%2**31},midi,HERE/"skytnt_provider.py",candidates=1 if local_long else 2,timeout=900)
+                        continuous=a.engine=="trained" and a.preset=="deep_sleep" and os.environ.get("AURALUNA_LOCAL_REUSE")=="1"
+                        context_path=folder/f"section_{i-1:04d}.mid" if i>0 and continuous else None
+                        reference_path=folder/"section_0000.mid" if i>0 and continuous else None
+                        if continuous and i>0 and (not context_path.is_file() or not reference_path.is_file()):raise RuntimeError("Missing accepted score context; cannot continue coherently")
+                        trained_report=choose_candidate({"continuous_music":continuous,"reference_midi":str(reference_path) if reference_path else None,"previous_midi":str(context_path) if context_path else None,"programs":[PROGRAMS[n] for n in instruments.split(",")],"seconds":section_seconds,"bpm":a.bpm or STYLE_PROFILES[a.preset][0] or 60,"mood":a.preset,"retry":trial,"seed":seed_for(musical_v,i,trial,"trained")%2**31},midi,HERE/"skytnt_provider.py",candidates=1 if local_long else 2,timeout=900)
                         env["AURALUNA_TRAINED_ENSEMBLE"]="1"
                         env["AURALUNA_TRAINED_PERFORMANCE"]="1"
                     else:
