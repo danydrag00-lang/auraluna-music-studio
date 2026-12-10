@@ -300,10 +300,40 @@ def align_section_register(midi,previous):
                 candidate=(cost+extra,path+[q])
                 if q not in next_states or candidate[0]<next_states[q][0]:next_states[q]=candidate
         states=next_states
-        if not states:return {"octave_shift":0,"changed":False,"before":before,"after":before,"method":"no_safe_voicing"}
+        if not states:return align_boundary_phrase(midi,previous,before)
     mapping=dict(zip(pitches,min(states.values(),key=lambda z:z[0])[1]))
     for n in notes:n.pitch=mapping[n.pitch]
     return {"octave_shift":0,"changed":any(p!=q for p,q in mapping.items()),"before":before,"after":abs(mapping[first]-target),"method":"ordered_octave_revoicing","pitch_map":mapping}
+
+def align_boundary_phrase(midi,previous,before):
+    """Repair only the opening phrase if a global voicing is impossible.
+    Try a uniform octave move at actual silence boundaries; no new notes."""
+    unchanged={"octave_shift":0,"changed":False,"before":before,"after":before,"method":"no_safe_voicing"}
+    if previous is None:return unchanged
+    notes=sorted((n for t in midi.instruments if not t.is_drum for n in t.notes),key=lambda n:(n.start,n.pitch))
+    target=previous["upper_voice"][-1]
+    original=[n.pitch for n in notes]
+    cursor=0.
+    options=[]
+    for i,n in enumerate(notes):
+        if n.start>notes[0].start+8:break
+        if i and n.start>=cursor+.015 and n.start>=notes[0].start+1.0:
+            top=max(p for k,p in enumerate(original[:i]) if notes[k].start<=notes[0].start+.08)
+            for shift in (-36,-24,-12,12,24,36):
+                if abs(top+shift-target)>19 or any(not 36<=p+shift<=84 for p in original[:i]):continue
+                # Keep the internal seam smooth as well.
+                last_start=notes[i-1].start
+                last_top=max(original[k] for k in range(i) if notes[k].start>=last_start-.08)
+                next_top=max(original[k] for k in range(i,len(notes)) if notes[k].start<=n.start+.08)
+                seam=abs(last_top+shift-next_top)
+                if seam<=19:
+                    options.append((abs(top+shift-target)+seam+.1*abs(shift),i,shift))
+        cursor=max(cursor,n.end)
+    if not options:return unchanged
+    _,i,shift=min(options)
+    for n in notes[:i]:n.pitch+=shift
+    after=abs(musical_identity(midi)["upper_voice"][0]-target)
+    return {"octave_shift":0,"changed":True,"before":before,"after":after,"method":"opening_phrase_octave","opening_shift":shift,"notes_shifted":i}
 
 def continuity_review(midi,reference=None,previous=None):
     current=musical_identity(midi)
@@ -395,7 +425,7 @@ def produce(request, output, provider, candidates=3, timeout=300):
             except (ValueError,OSError,RuntimeError,subprocess.SubprocessError) as exc:
                 reports.append({"candidate":index,"seed":brief["seed"],"sampling":brief["sampling"],"error":str(exc)})
         if winner is None:
-            raise RuntimeError("No trained candidate passed eligibility: " + json.dumps([{"candidate":r.get("candidate"),"score":r.get("score"),"concerns":r.get("concerns"),"error":r.get("error"),"density":r.get("density"),"seed":r.get("seed")} for r in reports]))
+            raise RuntimeError("No trained candidate passed eligibility: " + json.dumps([{"candidate":r.get("candidate"),"score":r.get("score"),"concerns":r.get("concerns"),"error":r.get("error"),"density":r.get("density"),"seed":r.get("seed"),"register_alignment":r.get("continuity",{}).get("register_alignment")} for r in reports]))
         # A minimum proxy score is a configurable engineering gate, not listening approval.
         if winner[0]<75:
             raise RuntimeError("No candidate passed the musical diagnostic gate")
