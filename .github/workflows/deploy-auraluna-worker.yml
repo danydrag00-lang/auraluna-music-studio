@@ -1,0 +1,87 @@
+name: Deploy Auraluna Worker
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: auraluna-worker-deployment
+  cancel-in-progress: false
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Validate source
+        run: |
+          cp backend/v9/worker.js /tmp/auraluna-worker.mjs
+          node --check /tmp/auraluna-worker.mjs
+          python -m py_compile backend/v9/neural_cloud.py backend/v9/piano_provider.py backend/v9/soft_piano_adapter.py
+      - name: Verify billing and preserve Worker settings
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          set +x
+          test -n "$CLOUDFLARE_API_TOKEN" || { echo "Missing Cloudflare token"; exit 1; }
+          API=https://api.cloudflare.com/client/v4/accounts/402a98f010c12304c6f4db1ccf62b380
+          D="$(mktemp -d)"
+          trap 'rm -rf "$D"' EXIT
+          export D
+          curl --silent --show-error --fail -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" "$API/subscriptions" -o "$D/billing.json"
+          curl --silent --show-error --fail -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" "$API/workers/scripts/auraluna-api/settings" -o "$D/settings.json"
+          python - <<'PY'
+          import json, os, re
+          from pathlib import Path
+          d=Path(os.environ["D"])
+          b=json.loads((d/"billing.json").read_text())
+          assert b.get("success") and isinstance(b.get("result"),list), "Billing query failed"
+          for s in b["result"]:
+              if s.get("state","").lower() in ("expired","cancelled","canceled"): continue
+              p=s.get("rate_plan") or {}
+              label=" ".join(str(p.get(k,"")) for k in ("id","public_name","scope"))
+              price=s.get("price")
+              print("Subscription:", label, "price:",price)
+              if re.search(r"worker",label,re.I) and not re.search(r"free",label,re.I):
+                  raise SystemExit("Non-free or unidentified Workers subscription; deployment stopped")
+              if price is not None and float(price)>0:
+                  raise SystemExit("Paid subscription detected; deployment stopped under zero-cost policy")
+          a=json.loads((d/"settings.json").read_text())
+          assert a.get("success"), "Settings query failed"
+          settings=a["result"]
+          bindings=settings.get("bindings",[])
+          expected={"AI","AURALUNA_ACCESS_KEY","AURALUNA_ARCHIVE","AURALUNA_EXPANSION_DATASET","KAGGLE_API_TOKEN","KAGGLE_DATASET","KAGGLE_USERNAME"}
+          assert expected <= {x["name"] for x in bindings}, "Required bindings missing"
+          # Inherit each existing binding, including secrets; never retrieve secret values.
+          metadata={"main_module":"worker.js","bindings":[{"name":x["name"],"type":"inherit"} for x in bindings],"keep_bindings":[],"compatibility_date":settings["compatibility_date"],"compatibility_flags":settings.get("compatibility_flags",[])}
+          for k in ("observability","placement","limits","logpush","tail_consumers","tags"):
+              if settings.get(k) not in (None,{}): metadata[k]=settings[k]
+          (d/"metadata.json").write_text(json.dumps(metadata))
+          (d/"names.json").write_text(json.dumps(sorted((x["name"],x["type"]) for x in bindings)))
+          print("Billing checked; existing bindings recorded.")
+          PY
+          curl --silent --show-error --fail -X PUT -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" -F "metadata=@$D/metadata.json;type=application/json" -F "worker.js=@backend/v9/worker.js;type=application/javascript+module" "$API/workers/scripts/auraluna-api" -o "$D/upload.json"
+          curl --silent --show-error --fail -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" "$API/workers/scripts/auraluna-api/settings" -o "$D/after.json"
+          python - <<'PY'
+          import json,os
+          from pathlib import Path
+          d=Path(os.environ["D"])
+          assert json.loads((d/"upload.json").read_text()).get("success"),"Upload failed"
+          a=json.loads((d/"after.json").read_text())
+          assert a.get("success")
+          assert sorted([x["name"],x["type"]] for x in a["result"]["bindings"])==json.loads((d/"names.json").read_text()),"Binding verification failed"
+          print("Worker uploaded; binding names and types preserved.")
+          PY
+      - name: Verify live health endpoint
+        run: |
+          curl --silent --show-error --fail --retry 3 'https://auraluna-api.dhanushmanoharan1996.workers.dev/health' -o /tmp/health.json
+          python - <<'PY'
+          import json
+          d=json.load(open("/tmp/health.json"))
+          assert d.get("version")=="V37-soft-pianist-experimental", "Live Worker version does not match deployment"
+          assert d.get("softPianistConfigured") is True
+          print("Live soft pianist routing verified; model execution still requires an audio test.")
+          PY
