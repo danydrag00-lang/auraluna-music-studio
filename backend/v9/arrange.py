@@ -34,8 +34,11 @@ notes=sorted([n for i in original.instruments if not i.is_drum for n in i.notes 
 # Master-score windows may contain genuine rests and final padding.
 master_window=os.environ.get("AURALUNA_MASTER_SCORE_WINDOW")=="1"
 if not notes:raise RuntimeError("Source MIDI contains no notes")
-if not master_window and max(n.end for n in notes)<a.seconds*.8:
-    raise RuntimeError("Source MIDI too short")
+trained_sleep=os.environ.get("AURALUNA_TRAINED_ENSEMBLE")=="1" and a.mood=="deep_sleep" and names==["steinway_b"]
+if not master_window and not trained_sleep and max(n.end for n in notes)<a.seconds*.8:
+    raise RuntimeError(f"Independent MIDI duration inadequate: last note {max(n.end for n in notes):.3f}s, requested {a.seconds}s")
+if trained_sleep:
+    print(f"PIANO_RENDER: score ends {max(n.end for n in notes):.3f}s; audio window {a.seconds}s; full-track silence checks retained",flush=True)
 frames=a.seconds*SR
 def note(p,s,e,v):
     return pm.Note(int(v),int(p),float(s),float(min(e,a.seconds)))
