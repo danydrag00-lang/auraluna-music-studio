@@ -64,7 +64,7 @@ def seed_for(*parts):return int(hashlib.sha256(":".join(map(str,(creative_seed,*
 if not job_id.isalnum():p.error("Job ID must be alphanumeric")
 job=ROOT/"jobs"/job_id; job.mkdir(parents=True,exist_ok=True)
 manifest=job/"job.json"
-config={"quality_revision":56,"mastering":a.mastering,"seed_variation":a.seed_variation,"seed":creative_seed,"aac_mode":a.aac_mode,"tuning":a.tuning,"nature_layers":a.nature_layers,"composition":a.composition,"engine":a.engine,"preset":a.preset,"seconds":a.seconds,"format":a.format,"variations":a.variations}
+config={"quality_revision":57,"mastering":a.mastering,"seed_variation":a.seed_variation,"seed":creative_seed,"aac_mode":a.aac_mode,"tuning":a.tuning,"nature_layers":a.nature_layers,"composition":a.composition,"engine":a.engine,"preset":a.preset,"seconds":a.seconds,"format":a.format,"variations":a.variations}
 if a.bpm is not None:config['bpm']=a.bpm
 if a.engine=='trained' and a.preset=='deep_sleep':
     config['sleep_effects']={k:os.environ.get('AURALUNA_SLEEP_'+k.upper(),default) for k,default in [('touch','expressive'),('denoise','off'),('reverb','off')]}
@@ -226,6 +226,11 @@ for v in range(1,a.variations+1):
     musical_v=v+a.seed_variation-1
     folder=job/f"variation_{v}";folder.mkdir(exist_ok=True)
     if (folder/"completed.json").exists() and (folder/("music."+a.format)).exists():continue
+    shared_score=None
+    if a.engine=="trained" and a.preset=="deep_sleep" and instruments=="steinway_b" and a.seconds>120 and os.environ.get("AURALUNA_LOCAL_REUSE")=="1":
+        from continuous_score import build_master
+        shared_score=build_master(folder,a.seconds,112,{"programs":[0],"bpm":a.bpm or 44,"mood":"deep_sleep"},HERE/"skytnt_provider.py",lambda i,j:seed_for(musical_v,i,j,"continuous")%2**31)
+        print("Master score complete; rendering one fixed composition",flush=True)
     for i in range(count):
         key=f"{v}:{i}"
         dest=folder/f"section_{i:04d}.flac"
@@ -264,10 +269,16 @@ for v in range(1,a.variations+1):
                         continuous=a.engine=="trained" and a.preset=="deep_sleep" and os.environ.get("AURALUNA_LOCAL_REUSE")=="1"
                         context_path=folder/f"section_{i-1:04d}.mid" if i>0 and continuous else None
                         reference_path=folder/"section_0000.mid" if i>0 and continuous else None
-                        if continuous and i>0 and (not context_path.is_file() or not reference_path.is_file()):raise RuntimeError("Missing accepted score context; cannot continue coherently")
-                        trained_report=choose_candidate({"continuous_music":continuous,"reference_midi":str(reference_path) if reference_path else None,"previous_midi":str(context_path) if context_path else None,"programs":[PROGRAMS[n] for n in instruments.split(",")],"seconds":section_seconds,"bpm":a.bpm or STYLE_PROFILES[a.preset][0] or 60,"mood":a.preset,"retry":trial,"seed":seed_for(musical_v,i,trial,"trained")%2**31},midi,HERE/"skytnt_provider.py",candidates=1 if local_long else 2,timeout=900)
+                        if shared_score is None and continuous and i>0 and (not context_path.is_file() or not reference_path.is_file()):raise RuntimeError("Missing accepted score context; cannot continue coherently")
+                        if shared_score is not None:
+                            from continuous_score import render_view
+                            render_view(shared_score,i*(section_seconds-4),section_seconds,midi)
+                            trained_report={"method":"fixed master score render window","artistic_approval":False}
+                        else:
+                            trained_report=choose_candidate({"continuous_music":continuous,"reference_midi":str(reference_path) if reference_path else None,"previous_midi":str(context_path) if context_path else None,"programs":[PROGRAMS[n] for n in instruments.split(",")],"seconds":section_seconds,"bpm":a.bpm or STYLE_PROFILES[a.preset][0] or 60,"mood":a.preset,"retry":trial,"seed":seed_for(musical_v,i,trial,"trained")%2**31},midi,HERE/"skytnt_provider.py",candidates=1 if local_long else 2,timeout=900)
                         env["AURALUNA_TRAINED_ENSEMBLE"]="1"
                         env["AURALUNA_TRAINED_PERFORMANCE"]="1"
+                        if shared_score is not None:env["AURALUNA_PRESERVE_PIANO_EXPRESSION"]="1"
                     else:
                         run([sys.executable,str(HERE/"compose_preview.py"),"--mood",mood,"--seconds",str(section_seconds),"--midi-only","--engine",a.engine],folder/"compose.log",env)
                         midi=max((isolated/"productions").rglob("arrangement.mid"),key=lambda p:p.stat().st_mtime)
@@ -276,7 +287,7 @@ for v in range(1,a.variations+1):
                     import pretty_midi
                     m=pretty_midi.PrettyMIDI(str(midi))
                     signature=hashlib.sha256(json.dumps(sorted((n.pitch,round(n.start,2),round(n.end,2)) for t in m.instruments for n in t.notes)).encode()).hexdigest()
-                    if any(x.get("signature")==signature for k,x in state["sections"].items() if k!=key):continue
+                    if shared_score is None and any(x.get("signature")==signature for k,x in state["sections"].items() if k!=key):continue
                     fingerprint=melodic_fingerprint(m)
                     similarities=[melodic_similarity(fingerprint,x.get("fingerprint",{})) for k,x in state["sections"].items() if k!=key]
                     maximum=max((x for x in similarities if x is not None),default=None)
@@ -559,7 +570,7 @@ for v in range(1,a.variations+1):
             for i in range(count):
                 x,_=sf.read(folder/f"section_{i:04d}.flac",dtype="float32",always_2d=True)
                 if pending is not None:
-                    write(pending*np.cos(w*np.pi/2)+x[:overlap]*np.sin(w*np.pi/2))
+                    write(pending*(1-w)+x[:overlap]*w if shared_score is not None else pending*np.cos(w*np.pi/2)+x[:overlap]*np.sin(w*np.pi/2))
                     x=x[overlap:]
                 if i<count-1:write(x[:-overlap]);pending=x[-overlap:]
                 else:write(x)
