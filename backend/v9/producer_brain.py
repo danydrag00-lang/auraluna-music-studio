@@ -262,23 +262,48 @@ def musical_identity(midi):
             "melodic_motion":sum(a!=b for a,b in zip(top,top[1:]))/max(1,len(top)-1)}
 
 def align_section_register(midi,previous):
-    """Choose an octave for the entire score, without changing pitch classes,
-    relative intervals, rhythms or chords. Keep the existing range gate."""
-    if previous is None:return {"octave_shift":0}
+    """Prefer uniform octave shifts, then ordered octave revoicing.
+    Preserve pitch classes, note times, note count and distinct keys."""
     notes=[n for t in midi.instruments if not t.is_drum for n in t.notes]
-    if not notes:return {"octave_shift":0}
+    if not notes:return {"octave_shift":0,"changed":False}
     top=musical_identity(midi)["upper_voice"]
-    # Compare a short melodic window as well as the immediate boundary.
-    prior=previous["upper_voice"]
-    target=prior[-1]
+    prior=previous["upper_voice"] if previous else top
+    target=prior[-1] if previous else top[0]
     before=abs(top[0]-target)
+    outside=sum(not 36<=n.pitch<=84 for n in notes)/len(notes)
+    if before<=19 and outside<=.20:
+        return {"octave_shift":0,"changed":False,"before":before,"after":before}
     shifts=[s for s in (-24,-12,0,12,24) if all(28<=n.pitch+s<=88 for n in notes)
-            and sum(not 36<=n.pitch+s<=84 for n in notes)/len(notes)<=.20]
-    if before<=19 or not shifts:return {"octave_shift":0,"before":before,"after":before}
-    shift=min(shifts,key=lambda s:(abs(top[0]+s-target)+.25*abs(statistics.median(top[:5])+s-statistics.median(prior[-5:]))+.08*abs(s),abs(s)))
-    if abs(top[0]+shift-target)>=before:shift=0
-    for n in notes:n.pitch+=shift
-    return {"octave_shift":shift,"before":before,"after":abs(top[0]+shift-target)}
+            and sum(not 36<=n.pitch+s<=84 for n in notes)/len(notes)<=.20
+            and abs(top[0]+s-target)<=19]
+    if shifts:
+        shift=min(shifts,key=lambda s:(abs(top[0]+s-target)+.25*abs(statistics.median(top[:5])+s-statistics.median(prior[-5:]))+.08*abs(s),abs(s)))
+        for n in notes:n.pitch+=shift
+        return {"octave_shift":shift,"changed":bool(shift),"before":before,"after":abs(top[0]+shift-target),"method":"uniform"}
+    # Assign each distinct original key to an octave equivalent in ascending
+    # order. This prevents collisions and voice crossings across the score.
+    # Dynamic programming minimises displacement and interval distortion.
+    from collections import Counter
+    counts=Counter(n.pitch for n in notes)
+    pitches=sorted(counts)
+    first=top[0]
+    states={None:(0.,[])}
+    for p in pitches:
+        next_states={}
+        for q in range(36,85):
+            if (q-p)%12 or (p==first and abs(q-target)>19):continue
+            for last,(cost,path) in states.items():
+                if last is not None and q<=last:continue
+                extra=.10*counts[p]*abs(q-p)
+                if p==first:extra+=2*abs(q-target)
+                if last is not None:extra+=.35*abs((q-last)-(p-pitches[len(path)-1]))
+                candidate=(cost+extra,path+[q])
+                if q not in next_states or candidate[0]<next_states[q][0]:next_states[q]=candidate
+        states=next_states
+        if not states:return {"octave_shift":0,"changed":False,"before":before,"after":before,"method":"no_safe_voicing"}
+    mapping=dict(zip(pitches,min(states.values(),key=lambda z:z[0])[1]))
+    for n in notes:n.pitch=mapping[n.pitch]
+    return {"octave_shift":0,"changed":any(p!=q for p,q in mapping.items()),"before":before,"after":abs(mapping[first]-target),"method":"ordered_octave_revoicing","pitch_map":mapping}
 
 def continuity_review(midi,reference=None,previous=None):
     current=musical_identity(midi)
@@ -347,7 +372,7 @@ def produce(request, output, provider, candidates=3, timeout=300):
                     reference=musical_identity(pretty_midi.PrettyMIDI(brief["reference_midi"])) if brief.get("reference_midi") else None
                     previous=musical_identity(pretty_midi.PrettyMIDI(brief["previous_midi"])) if brief.get("previous_midi") else None
                     alignment=align_section_register(midi,previous)
-                    if alignment["octave_shift"]:
+                    if alignment["changed"]:
                         recovered_metadata=report.get("phrase_recovery")
                         report=evaluate(midi,brief)
                         if recovered_metadata:report["phrase_recovery"]=recovered_metadata
