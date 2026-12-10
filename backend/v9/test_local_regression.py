@@ -4,6 +4,24 @@ from producer_brain import shape_sleep, evaluate
 from request import normalize, command
 
 class Regression(unittest.TestCase):
+    def test_advisory_music_selection(self):
+        from producer_brain import advisory_mode,rank_music
+        req=dict(continuous_music=True,mood="deep_sleep",programs=[0])
+        self.assertTrue(advisory_mode(req))
+        self.assertFalse(advisory_mode(dict(req,continuous_music=False)))
+        self.assertGreater(rank_music({"score":90,"concerns":[]}),rank_music({"score":95,"concerns":["repeated chords"]}))
+    def test_advisory_compact_phrase_keeps_valid_notes(self):
+        from producer_brain import compact_sleep_phrase
+        notes=[NS(pitch=p,start=i*.6,end=i*.6+.5,velocity=42) for i in range(60) for p in (48,60,64)]
+        midi=NS(instruments=[NS(program=0,is_drum=False,notes=notes,control_changes=[])])
+        req=dict(mood="deep_sleep",programs=[0],seconds=59,continuous_music=True)
+        recovered=compact_sleep_phrase(midi,req)
+        self.assertIsNotNone(recovered)
+        phrase,report=recovered
+        self.assertTrue(report["concerns"])
+        self.assertTrue(all(0<=n.start<n.end<=59 for n in phrase.instruments[0].notes))
+        self.assertLessEqual(report["density"],3.5)
+
     def test_align_section_register(self):
         from producer_brain import align_section_register, continuity_review
         notes=[NS(pitch=p,start=float(i),end=i+.8,velocity=35) for i,p in enumerate([80,77,79,75,77,72])]
