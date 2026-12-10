@@ -296,7 +296,7 @@ export default {async fetch(req,env){
       "from pathlib import Path",
       "engine = Path('/kaggle/temp/v9-engine')",
       "engine.mkdir(parents=True, exist_ok=True)",
-      "for name in ['bootstrap.py','compose_preview.py','arrange.py','flute_songs.py','produce.py','request.py','cloud_runner.py','stage_orchestra_expansion.py','pitch_woodwinds.py','woodwind_bank.py','guitar_bank.py','acoustic_v2_render.py','expansion_render.py','neural_cloud.py','trained_instruments.py','producer_brain.py','skytnt_provider.py']:",
+      "for name in ['bootstrap.py','compose_preview.py','arrange.py','flute_songs.py','produce.py','request.py','cloud_runner.py','stage_orchestra_expansion.py','pitch_woodwinds.py','woodwind_bank.py','guitar_bank.py','acoustic_v2_render.py','expansion_render.py','neural_cloud.py','trained_instruments.py','producer_brain.py','skytnt_provider.py','piano_provider.py','soft_piano_adapter.py']:",
       "    urllib.request.urlretrieve("+JSON.stringify(BASE)+" + name, engine / name)",
       "request = engine / 'job.json'",
       "request.write_text("+payload+")",
