@@ -30,6 +30,18 @@ def main():
     subprocess.run([sys.executable,"-m","pip","install","-q","transformers==4.46.3","peft==0.13.2","gradio==5.9.1","huggingface_hub==0.36.2","pyfluidsynth","pretty_midi","soundfile","scipy","safetensors","tqdm"],check=True)
     env=dict(os.environ,AURALUNA_ROOT=str(root),AURALUNA_EXPANSION=str(assets[0]),AURALUNA_ACOUSTIC_V2=str(assets[0]),AURALUNA_SKYTNT_SOURCE=str(source),AURALUNA_SKYTNT_WEIGHTS=str(weight))
     subprocess.run([sys.executable,"-c","import sys;sys.path.insert(0,sys.argv[1]);import app,pretty_midi,fluidsynth",str(source)],env=env,check=True)
+    # Optional private checkpoint in the existing acoustic dataset mount.
+    # Never enable unreviewed model files automatically.
+    soft=assets[0]/"soft_pianist"/"manifest.json"
+    if soft.is_file() and r.get("preset")=="deep_sleep" and r.get("instruments")==["steinway_b"]:
+        data=json.loads(soft.read_text())
+        if data.get("experimental_activation") is True:
+            from piano_provider import configuration
+            provider=Path(__file__).resolve().with_name("soft_piano_adapter.py")
+            configuration(provider,soft,"deep_sleep")
+            env["AURALUNA_PIANIST_PROVIDER"]=str(provider)
+            env["AURALUNA_PIANIST_MANIFEST"]=str(soft)
+            print("AURALUNA STAGE: opt-in experimental soft pianist",flush=True)
     print("AURALUNA STAGE: neural composition and acoustic rendering",flush=True)
     subprocess.run(command(r,70),env=env,check=True)
     folder=root/"jobs"/r["job"]/"variation_1"
