@@ -424,6 +424,12 @@ def restore_noise(x, gentle=False):
     return y,report
 def clean_track(x,name):
     if not np.isfinite(x).all():raise RuntimeError("Non-finite track: "+name)
+    # Floating-point accumulation can legitimately exceed digital full scale.
+    # Apply constant headroom before any processing or integer PCM conversion.
+    # Preserve relative dynamics rather than clipping or compressing individual notes.
+    raw_peak=float(np.max(np.abs(x)))
+    gain=min(1.,10**(-6/20)/max(raw_peak,1e-12))
+    if gain<1.:x=x*gain
     energy=float(np.mean(x*x,dtype=np.float64))
     # Remove DC and subsonic rumble without cutting musical bass fundamentals.
     x=sosfilt(butter(2,22,fs=SR,btype="highpass",output="sos"),x,axis=0).astype(np.float32)
@@ -443,7 +449,11 @@ def clean_track(x,name):
     if fade:
         w=(.5-.5*np.cos(np.linspace(0,np.pi,fade,dtype=np.float32)))[:,None]
         x[:fade]*=w;x[-fade:]*=w[::-1]
-    track_quality[name]={"input_rms_dbfs":10*math.log10(max(energy,1e-12)),"low_mid_fraction_estimate":fraction,"low_mid_cut_db":cut,"peak_dbfs":20*math.log10(max(float(np.max(np.abs(x))),1e-12)),"restoration":restoration,"scope":"Conservative stationary noise restoration, DC/rumble, tonal balance and boundaries"}
+    # Filtering may introduce overshoot; guarantee headroom on the actual cleaned stem.
+    cleaned_peak=float(np.max(np.abs(x)))
+    post_gain=min(1.,10**(-6/20)/max(cleaned_peak,1e-12))
+    if post_gain<1.:x=x*post_gain
+    track_quality[name]={"raw_peak_dbfs":20*math.log10(max(raw_peak,1e-12)),"headroom_gain_db":20*math.log10(gain*post_gain),"input_rms_dbfs":10*math.log10(max(energy,1e-12)),"low_mid_fraction_estimate":fraction,"low_mid_cut_db":cut,"peak_dbfs":20*math.log10(max(float(np.max(np.abs(x))),1e-12)),"restoration":restoration,"scope":"Conservative stationary noise restoration, DC/rumble, tonal balance and boundaries"}
     return x
 def soften_transients(x,name):
     # Linked, gently smoothed gain reduction only on excessive local peaks.
@@ -537,6 +547,10 @@ for name,ns in parts.items():
     else:x=felt(ns) if name=="felt_piano" else acoustic(name,ns) if name in ("flute","cello") else font_render(name,ns)
     x=balance(clean_track(x,name),levels[name])*10**(gains.get(name,0)/20)
     x=intro_envelope(place(x,name),name)
+    stem_peak=float(np.max(np.abs(x)))
+    stem_gain=min(1.,10**(-6/20)/max(stem_peak,1e-12))
+    if stem_gain<1.:x*=stem_gain
+    track_quality[name]["mixed_stem_headroom_db"]=20*math.log10(stem_gain)
     track_quality[name]["mixed_stem_rms_dbfs"]=10*math.log10(max(float(np.mean(x*x,dtype=np.float64)),1e-12))
     track_quality[name]["mixed_stem_peak_dbfs"]=20*math.log10(max(float(np.max(np.abs(x))),1e-12))
     track_quality[name]["target_rms_dbfs"]=levels[name]+gains.get(name,0)
