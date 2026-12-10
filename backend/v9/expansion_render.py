@@ -122,16 +122,16 @@ def cached_piano(path,digest,pitch,measured,soft):
         # Stable dry acoustic tone: reduce sub-bass rumble and bright hammer ringing.
         x=sosfilt(_RUMBLE_FILTER,x,axis=0)
         upper=sosfilt(_SOFT_FILTER,x,axis=0)
-        x=x-(1-10**(-3/20))*upper
+        x=x-(1-10**(-5/20))*upper
         # Narrow stereo gently, without modulation or artificial doubling.
         mid=x.mean(axis=1,keepdims=True)
-        return (mid+.65*(x-mid)).astype(np.float32)
+        return (mid+.45*(x-mid)).astype(np.float32)
     if not root:return prepare()
     try:
         folder=Path(root)
         folder.mkdir(mode=0o700,parents=True,exist_ok=True)
         stat=Path(path).stat()
-        key=hashlib.sha256(json.dumps(["acoustic-cache-v2-smooth",digest,stat.st_size,stat.st_mtime_ns,pitch,measured,soft,SR,np.__version__]).encode()).hexdigest()
+        key=hashlib.sha256(json.dumps(["acoustic-cache-v3-warm",digest,stat.st_size,stat.st_mtime_ns,pitch,measured,soft,SR,np.__version__]).encode()).hexdigest()
         dest=folder/(key+".npy")
         if dest.is_file():
             try:
@@ -218,6 +218,7 @@ def render(root,bank,notes,frames,rng,pedal_controls=None,solo_sleep=False):
     out=np.zeros((frames,2),np.float32)
     last=None
     audited=set()
+    chosen_by_pitch={}
     gentle=solo_sleep and bank=="steinway_b" and os.environ.get("AURALUNA_SLEEP_TOUCH")=="gentle"
     ordered=sorted(notes,key=lambda n:n.start)
     pedal_ends=(recorded_pedal_ends(ordered,pedal_controls,frames) if pedal_controls is not None else piano_pedal_releases(ordered)) if bank=="steinway_b" else []
@@ -242,7 +243,10 @@ def render(root,bank,notes,frames,rng,pedal_controls=None,solo_sleep=False):
             def rank(r):
                 d=sample_diagnostics(str(bank_directory(root,bank)/r["path"]),r["id"])
                 return (d["near_full_scale_fraction"]>.0001 or d["dc_offset"]>.01, d["terminal_noise_candidate"],abs(dynamic(r)-(min(n.velocity,32) if gentle else n.velocity)),abs(r["measured_midi"]-n.pitch),r["id"]==last,r["id"])
-            r=min(pool,key=rank)
+            r=chosen_by_pitch.get(n.pitch) if gentle else None
+            if r is None:
+                r=min(pool,key=rank)
+                if gentle:chosen_by_pitch[n.pitch]=r
             if rank(r)[0]:raise RuntimeError("No clean nearest-pitch piano sample")
         else:r=min(eligible,key=lambda r:(abs(r["midi"]-n.pitch),abs(dynamic(r)-n.velocity),r["id"]==last,r["id"]))
         last=r["id"]
@@ -280,7 +284,7 @@ def render(root,bank,notes,frames,rng,pedal_controls=None,solo_sleep=False):
         if solo_sleep and bank=="steinway_b":attack=.008+.010*max(0.,min(1.,(48-n.velocity)/24))
         if solo_sleep and bank=="steinway_b":
             # Gentle fade prevents a sharp attack; no synthetic vibrato or modulation.
-            attack=.022+.010*max(0.,min(1.,(48-n.velocity)/24))
+            attack=(.040+.015*max(0.,min(1.,(48-n.velocity)/24))) if gentle else (.022+.010*max(0.,min(1.,(48-n.velocity)/24)))
         a=min(length//2,int(attack*SR))
         b=min(length//2,int(release*SR))
         if a:y[:a]*=(.5-.5*np.cos(np.linspace(0,np.pi,a)))[:,None]
