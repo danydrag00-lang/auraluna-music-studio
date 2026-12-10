@@ -165,6 +165,43 @@ def recover_sleep_phrase(midi, request):
             return phrase,report
     return None
 
+def piano_note_review(notes):
+    """88-key vocabulary and conservative anti-stagnation review, not a learned model.
+    Repeated bass notes are allowed when the upper voice develops.
+    """
+    from collections import Counter
+    names=("C","C#","D","D#","E","F","F#","G","G#","A","A#","B")
+    def name(p):
+        return names[p%12]+str(p//12-1)
+    ordered=sorted(notes,key=lambda n:(n.start,n.pitch))
+    groups=[]
+    for n in ordered:
+        if not groups or n.start-groups[-1][0].start>.08:groups.append([])
+        groups[-1].append(n)
+    top=[max(n.pitch for n in g) for g in groups]
+    shapes=[tuple(sorted({n.pitch for n in g})) for g in groups]
+    def run(items):
+        best=current=0
+        prev=None
+        for x in items:
+            current=current+1 if x==prev else 1
+            best=max(best,current);prev=x
+        return best
+    count=Counter(n.pitch for n in ordered)
+    dominant,number=count.most_common(1)[0] if count else (60,0)
+    motion=sum(a!=b for a,b in zip(top,top[1:]))/max(1,len(top)-1)
+    reasons=[]
+    if any(not 21<=p<=108 for p in count):reasons.append("outside physical 88-key piano range")
+    if len(groups)>=8:
+        if number/len(ordered)>=.80 and motion<.30:reasons.append("same piano key dominates without melodic development")
+        if run(top)>=8 and motion<.35:reasons.append("stagnant repeated upper piano note")
+        if run(shapes)>=8 and len(set(shapes))<=3 and motion<.35:reasons.append("stagnant repeated piano voicing")
+    return {"key_range":"A0-C8","note_counts":{name(p):v for p,v in sorted(count.items())},
+            "dominant_note":name(dominant) if count else None,"dominant_fraction":number/max(1,len(ordered)),
+            "upper_voice_motion":motion,"longest_upper_note_run":run(top),
+            "longest_identical_voicing_run":run(shapes),"hard_reject":bool(reasons),"concerns":reasons,
+            "scope":"symbolic piano-note diagnostics; not learned musical understanding"}
+
 def evaluate(midi, request):
     seconds = float(request["seconds"])
     profile = PROFILES.get(request.get("mood"), PROFILES["luxury_spa"])
@@ -230,6 +267,8 @@ def evaluate(midi, request):
                 if abs(n.pitch-m.pitch) in (1,2,6,13,14):harsh+=d
         if overlap and harsh/overlap>.30:concerns.append("persistent dissonant overlap")
         if seconds-max(n.end for n in notes)>1.5:concerns.append("premature ending")
+    piano_review = piano_note_review(notes) if request["programs"] == [0] else None
+    if piano_review: concerns.extend(piano_review["concerns"])
     recurrence = phrase_repetition(tracks, seconds)
     if seconds >= 30 and recurrence["max_match"] >= .80:
         concerns.append("excessive repeated multi-instrument note pattern")
@@ -247,7 +286,7 @@ def evaluate(midi, request):
     return {"score":round(score,3),"penalties":penalties,"density":density,
             "mean_velocity":velocity,"coverage":covered/seconds,
             "longest_gap":gap,"instrument_note_counts":counts,"instrument_note_shares":shares,
-            "phrase_repetition":recurrence,"concerns":concerns,"eligible":not concerns,"artistic_approval":False}
+            "phrase_repetition":recurrence,"piano_note_review":piano_review,"concerns":concerns,"eligible":not concerns,"artistic_approval":False}
 
 def musical_identity(midi):
     """Duration-weighted key estimate and upper voice, not artistic approval."""
@@ -440,7 +479,7 @@ def produce(request, output, provider, candidates=3, timeout=300):
                 reports.append(report)
                 selection_score=rank_music(report) if advisory_mode(brief) else report["score"]
                 report["selection_score"]=selection_score
-                if (report["eligible"] or advisory_mode(brief)) and (winner is None or selection_score>winner[0]):
+                if not (report.get("piano_note_review") or {}).get("hard_reject") and (report["eligible"] or advisory_mode(brief)) and (winner is None or selection_score>winner[0]):
                     winner = (selection_score,path,index)
                     # Local fast path only accepts a strong candidate after all existing MIDI gates.
                     if __import__("os").environ.get("AURALUNA_LOCAL_REUSE")=="1" and report["eligible"] and report["score"]>=90:
