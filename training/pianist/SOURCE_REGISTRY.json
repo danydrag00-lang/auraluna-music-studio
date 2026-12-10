@@ -1,0 +1,126 @@
+{
+  "schema": 1,
+  "policy": {
+    "commercial_intent": true,
+    "allow_unverified": false,
+    "private_training_assets": true,
+    "google_ai": false,
+    "notes": "Source-level review only. Verify work, edition, performance and file rights before import. Do not infer rights from a software or paper license. Retain attribution and check model/output obligations."
+  },
+  "sources": [
+    {
+      "id": "vienna4x22",
+      "url": "https://github.com/CPJKU/vienna4x22",
+      "license": "CC-BY-4.0",
+      "type": "aligned_human_performance",
+      "status": "candidate",
+      "revision": "1033ade0899bfd03a89f370c9ad5d8443ddccd3e",
+      "expected_performances": 88
+    },
+    {
+      "id": "mutopia",
+      "url": "https://www.mutopiaproject.org/",
+      "license": "per-file",
+      "type": "score",
+      "status": "conditional",
+      "allowed_initial_licenses": [
+        "public-domain",
+        "CC0-1.0",
+        "CC-BY-4.0",
+        "CC-BY-3.0",
+        "CC-BY-2.5"
+      ]
+    },
+    {
+      "id": "pdmx",
+      "url": "https://github.com/pnlong/PDMX",
+      "license": "per-file",
+      "type": "score",
+      "status": "conditional",
+      "required_subset": "no_license_conflict",
+      "require_independent_rights_review": true
+    },
+    {
+      "id": "openscore_lieder",
+      "url": "https://github.com/OpenScore/Lieder",
+      "license": "CC0-1.0",
+      "type": "score_accompaniment",
+      "status": "candidate"
+    },
+    {
+      "id": "bcmh",
+      "url": "https://github.com/MusicCogCompLab/BCMH",
+      "license": "CC-BY-4.0",
+      "type": "annotated_harmony",
+      "status": "candidate"
+    },
+    {
+      "id": "open_goldberg",
+      "url": "https://freemusicarchive.org/index.php/music/Kimiko_Ishizaka/The_Open_Goldberg_Variations",
+      "license": "CC0-1.0",
+      "type": "human_audio",
+      "status": "conditional",
+      "requires": [
+        "track_rights_review",
+        "transcription",
+        "alignment"
+      ]
+    },
+    {
+      "id": "open_music_theory",
+      "url": "https://openmusictheory.github.io/contents",
+      "license": "CC-BY-SA-4.0",
+      "type": "reference",
+      "status": "reference_only"
+    },
+    {
+      "id": "when_in_rome",
+      "url": "https://github.com/MarkGotham/When-in-Rome",
+      "license": "per-source",
+      "type": "harmony",
+      "status": "hold"
+    },
+    {
+      "id": "giantmidi",
+      "url": "https://github.com/bytedance/GiantMIDI-Piano",
+      "license": "recording_rights_unverified",
+      "type": "transcribed_performance",
+      "status": "hold"
+    },
+    {
+      "id": "maestro",
+      "url": "https://magenta.tensorflow.org/datasets/maestro",
+      "license": "CC-BY-NC-SA-4.0",
+      "status": "excluded",
+      "reason": "non-commercial restriction"
+    },
+    {
+      "id": "asap",
+      "url": "https://github.com/fosfrancesco/asap-dataset",
+      "license": "CC-BY-NC-SA-4.0",
+      "status": "excluded",
+      "reason": "non-commercial restriction"
+    },
+    {
+      "id": "pianocore",
+      "url": "https://pianocore.github.io/",
+      "license": "CC-BY-NC-SA-4.0",
+      "status": "excluded",
+      "reason": "non-commercial restriction"
+    },
+    {
+      "id": "batik_plays_mozart",
+      "url": "https://github.com/huispaty/batik_plays_mozart",
+      "license": "CC-BY-NC-SA-4.0",
+      "status": "excluded",
+      "reason": "non-commercial restriction"
+    },
+    {
+      "id": "aria_midi",
+      "url": "https://github.com/loubb/aria-midi",
+      "license": "CC-BY-NC-SA-4.0",
+      "status": "excluded",
+      "reason": "non-commercial restriction"
+    }
+  ]
+}
