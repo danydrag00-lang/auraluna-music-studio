@@ -261,6 +261,25 @@ def musical_identity(midi):
             "same_chord_fraction":sum(a==b for a,b in zip(chords,chords[1:]))/max(1,len(chords)-1),
             "melodic_motion":sum(a!=b for a,b in zip(top,top[1:]))/max(1,len(top)-1)}
 
+def align_section_register(midi,previous):
+    """Choose an octave for the entire score, without changing pitch classes,
+    relative intervals, rhythms or chords. Keep the existing range gate."""
+    if previous is None:return {"octave_shift":0}
+    notes=[n for t in midi.instruments if not t.is_drum for n in t.notes]
+    if not notes:return {"octave_shift":0}
+    top=musical_identity(midi)["upper_voice"]
+    # Compare a short melodic window as well as the immediate boundary.
+    prior=previous["upper_voice"]
+    target=prior[-1]
+    before=abs(top[0]-target)
+    shifts=[s for s in (-24,-12,0,12,24) if all(28<=n.pitch+s<=88 for n in notes)
+            and sum(not 36<=n.pitch+s<=84 for n in notes)/len(notes)<=.20]
+    if before<=19 or not shifts:return {"octave_shift":0,"before":before,"after":before}
+    shift=min(shifts,key=lambda s:(abs(top[0]+s-target)+.25*abs(statistics.median(top[:5])+s-statistics.median(prior[-5:]))+.08*abs(s),abs(s)))
+    if abs(top[0]+shift-target)>=before:shift=0
+    for n in notes:n.pitch+=shift
+    return {"octave_shift":shift,"before":before,"after":abs(top[0]+shift-target)}
+
 def continuity_review(midi,reference=None,previous=None):
     current=musical_identity(midi)
     ref=reference or current
@@ -327,7 +346,14 @@ def produce(request, output, provider, candidates=3, timeout=300):
                 if brief.get("continuous_music"):
                     reference=musical_identity(pretty_midi.PrettyMIDI(brief["reference_midi"])) if brief.get("reference_midi") else None
                     previous=musical_identity(pretty_midi.PrettyMIDI(brief["previous_midi"])) if brief.get("previous_midi") else None
+                    alignment=align_section_register(midi,previous)
+                    if alignment["octave_shift"]:
+                        recovered_metadata=report.get("phrase_recovery")
+                        report=evaluate(midi,brief)
+                        if recovered_metadata:report["phrase_recovery"]=recovered_metadata
+                        review_source_repetition(report,original_report,brief)
                     continuity=continuity_review(midi,reference,previous)
+                    continuity["register_alignment"]=alignment
                     report["continuity"]=continuity
                     report["concerns"].extend(continuity["concerns"])
                     report["eligible"]=not report["concerns"]
