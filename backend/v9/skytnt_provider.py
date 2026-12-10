@@ -13,6 +13,7 @@ _MODEL = None
 _MPS_FAILED = False
 
 def select_device(torch):
+    if os.environ.get("AURALUNA_DEVICE","auto")=="cpu":return "cpu"
     if torch.cuda.is_available():return "cuda"
     if not _MPS_FAILED and os.environ.get("AURALUNA_DEVICE","auto")!="cpu" and getattr(torch.backends,"mps",None) is not None and torch.backends.mps.is_available():return "mps"
     return "cpu"
@@ -25,12 +26,16 @@ def generate(request_path, output_path):
         return _generate(request_path,output_path,device)
     except (RuntimeError,NotImplementedError,TypeError,AssertionError) as exc:
         if device!="mps":raise
+        # Musical rejection and ordinary application failures are not GPU errors.
+        message=str(exc).lower()
+        if not any(s in message for s in ("mps","metal","not implemented","placeholder storage")):raise
         print(f"MPS unavailable for this model: {exc}; retrying on CPU",flush=True)
         _MPS_FAILED=True
         _MODEL=None
         import gc
         gc.collect()
-        torch.mps.empty_cache()
+        try:torch.mps.empty_cache()
+        except (RuntimeError,NotImplementedError):pass
     return _generate(request_path,output_path,"cpu")
 
 def _generate(request_path, output_path,device):
@@ -72,6 +77,7 @@ def _generate(request_path, output_path,device):
     for i, (channel, program) in enumerate(zip(channels, programs)):
         prompt.append(tok.event2tokens(["patch_change", 0, 0, i+1, channel, program]))
     context_end=0.
+    context_notes=set()
     previous=request.get("previous_midi")
     if previous:
         # Use actual accepted notes as the model's autoregressive context.
@@ -94,7 +100,8 @@ def _generate(request_path, output_path,device):
             while prompt and prompt[-1][0] in (tok.eos_id,tok.pad_id):prompt.pop()
             # Decode the exact tokenised prefix to establish its time origin.
             prefix=pretty_midi.PrettyMIDI(io.BytesIO(MIDI.score2midi(tok.detokenize(prompt))))
-            context_end=max(n.end for t in prefix.instruments for n in t.notes)
+            context_end=max(n.start for t in prefix.instruments for n in t.notes)
+            context_notes={(t.program,n.pitch,round(n.start,5),round(n.end,5)) for t in prefix.instruments for n in t.notes}
             print(f"Neural continuation: {len(inst.notes)} context notes, {context_end:.2f}s",flush=True)
     rows = list(prompt)
     seed = int(request.get("seed", 0)) % (2**31)
@@ -137,8 +144,9 @@ def _generate(request_path, output_path,device):
                         preview=pretty_midi.PrettyMIDI(io.BytesIO(MIDI.score2midi(tok.detokenize(rows))))
                         if context_end:
                             for t in preview.instruments:
-                                t.notes=[n for n in t.notes if n.start>=context_end-.005]
-                                for n in t.notes:n.start=max(0.,n.start-context_end);n.end-=context_end
+                                t.notes=[n for n in t.notes if n.start>=context_end-.005 and (t.program,n.pitch,round(n.start,5),round(n.end,5)) not in context_notes]
+                                for n in t.notes:n.start=max(0.,n.start-context_end);n.end=max(n.start+.001,n.end-context_end)
+
                         latest=max((n.start for t in preview.instruments if not t.is_drum for n in t.notes),default=0.)
                     except (ValueError,IndexError,KeyError,EOFError,TypeError):
                         continue
@@ -170,8 +178,9 @@ def _generate(request_path, output_path,device):
             midi = pretty_midi.PrettyMIDI(str(raw))
             if context_end:
                 for t in midi.instruments:
-                    t.notes=[n for n in t.notes if n.start>=context_end-.005]
-                    for n in t.notes:n.start=max(0.,n.start-context_end);n.end-=context_end
+                    t.notes=[n for n in t.notes if n.start>=context_end-.005 and (t.program,n.pitch,round(n.start,5),round(n.end,5)) not in context_notes]
+                    for n in t.notes:n.start=max(0.,n.start-context_end);n.end=max(n.start+.001,n.end-context_end)
+
         for track in midi.instruments:
             cutoff=seconds if local_sleep else source_seconds
             track.notes = [n for n in track.notes if n.start < cutoff and (not local_sleep or n.end<=cutoff)]
