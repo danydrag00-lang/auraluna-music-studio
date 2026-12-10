@@ -252,6 +252,8 @@ for v in range(1,a.variations+1):
             if editable and count==1:env["AURALUNA_STEMS"]="1"
             env.pop("AURALUNA_QUALITY_REVISION",None)
             env.pop("AURALUNA_PRESERVE_PIANO_EXPRESSION",None)
+            env.pop("AURALUNA_MASTER_SCORE_WINDOW",None)
+            if shared_score is not None:env["AURALUNA_MASTER_SCORE_WINDOW"]="1"
             local_long=a.engine=="trained" and a.seconds>120 and os.environ.get("AURALUNA_LOCAL_REUSE")=="1"
             relaxed_local=a.engine=="trained" and a.preset=="deep_sleep" and instruments=="steinway_b" and os.environ.get("AURALUNA_LOCAL_REUSE")=="1"
             max_attempts=4 if relaxed_local else (12 if a.engine=="trained" and a.seconds>120 else 3)
