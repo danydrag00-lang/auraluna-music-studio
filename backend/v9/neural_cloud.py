@@ -32,10 +32,12 @@ def main():
     subprocess.run([sys.executable,"-c","import sys;sys.path.insert(0,sys.argv[1]);import app,pretty_midi,fluidsynth",str(source)],env=env,check=True)
     # Optional private checkpoint in the existing acoustic dataset mount.
     # Never enable unreviewed model files automatically.
-    soft=assets[0]/"soft_pianist"/"manifest.json"
+    soft_candidates=[p for p in inputs.rglob("manifest.json") if "auraluna-soft-pianist-v1" in p.parts]
+    if len(soft_candidates)>1:raise RuntimeError("Multiple private soft pianist manifests")
+    soft=soft_candidates[0] if soft_candidates else assets[0]/"soft_pianist"/"manifest.json"
     if soft.is_file() and r.get("preset")=="deep_sleep" and r.get("instruments")==["steinway_b"]:
         data=json.loads(soft.read_text())
-        if data.get("experimental_activation") is True:
+        if data.get("experimental_activation") is True and r["seconds"]<=min(60,int(data.get("maximum_test_seconds",60))):
             from piano_provider import configuration
             provider=Path(__file__).resolve().with_name("soft_piano_adapter.py")
             configuration(provider,soft,"deep_sleep")
