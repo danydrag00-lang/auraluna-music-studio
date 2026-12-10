@@ -118,6 +118,7 @@ def cached_piano(path,digest,pitch,measured,soft):
     root=os.environ.get("AURALUNA_SAMPLE_CACHE")
     def prepare():
         x=piano_pitch(path,digest,pitch,measured,dry=True)
+        if not soft:return x
         # Stable dry acoustic tone: reduce sub-bass rumble and bright hammer ringing.
         x=sosfilt(_RUMBLE_FILTER,x,axis=0)
         upper=sosfilt(_SOFT_FILTER,x,axis=0)
@@ -223,7 +224,7 @@ def render(root,bank,notes,frames,rng,pedal_controls=None,solo_sleep=False):
     if solo_sleep and bank=="steinway_b" and pedal_controls is None:
         # Do not truncate a chord at the next simultaneous attack.
         harmonic_ends=piano_pedal_releases(ordered)
-        pedal_ends=[min(frames/SR,harmonic_ends[i],n.end+(.28 if n.pitch<60 else .32)) for i,n in enumerate(ordered)]
+        pedal_ends=[min(frames/SR,harmonic_ends[i],n.end+((.28 if n.pitch<60 else .32) if gentle else (.65 if n.pitch<60 else .45))) for i,n in enumerate(ordered)]
     next_same={};reattacks={}
     if bank=="steinway_b":
         for i in range(len(ordered)-1,-1,-1):
@@ -257,7 +258,7 @@ def render(root,bank,notes,frames,rng,pedal_controls=None,solo_sleep=False):
             x=soft_piano_pitch(path,r["id"],n.pitch,r["measured_midi"]) if gentle else (dry_piano_pitch(path,r["id"],n.pitch,r["measured_midi"]) if solo_sleep else piano_pitch(path,r["id"],n.pitch,r["measured_midi"]))
             # Preserve the recorded decay, with a register-dependent release.
             # Shorten same-key tails at a reattack rather than stacking voices.
-            release=.35 if pedal_controls is not None else ((.32 if n.pitch<60 else .36) if solo_sleep else (1.45 if n.pitch<60 else 1.15))
+            release=.35 if pedal_controls is not None else (((.32 if n.pitch<60 else .36) if gentle else (.75 if n.pitch<60 else .55)) if solo_sleep else (1.45 if n.pitch<60 else 1.15))
             end=min(frames,start+len(x),round(pedal_ends[i]*SR))
             if i in reattacks:end=min(end,round((reattacks[i]+(0. if solo_sleep else .06))*SR))
             length=end-start
