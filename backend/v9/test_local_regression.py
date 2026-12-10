@@ -4,6 +4,26 @@ from producer_brain import shape_sleep, evaluate
 from request import normalize, command
 
 class Regression(unittest.TestCase):
+    def test_continuity_rejects_static_block_chords(self):
+        from producer_brain import continuity_review
+        notes=[NS(pitch=p,start=float(i),end=i+.8,velocity=35) for i in range(24) for p in (48,60,64)]
+        midi=NS(instruments=[NS(program=0,is_drum=False,notes=notes)])
+        report=continuity_review(midi)
+        self.assertIn("repeated block chords without harmonic movement",report["concerns"])
+        self.assertIn("insufficient upper voice development",report["concerns"])
+    def test_continuity_accepts_developing_melody(self):
+        from producer_brain import continuity_review,musical_identity
+        melody=[64,67,69,67,65,62,64,60,62,65,67,64,69,67,65,64]
+        def piece(pitches):
+            notes=[NS(pitch=p,start=float(i),end=i+.8,velocity=35) for i,p in enumerate(pitches)]
+            notes.extend(NS(pitch=p,start=float(i),end=i+1.8,velocity=30) for i,p in [(0,48),(4,53),(8,55),(12,48)])
+            return NS(instruments=[NS(program=0,is_drum=False,notes=notes)])
+        first=piece(melody)
+        second=piece(melody[4:]+melody[:4])
+        report=continuity_review(second,musical_identity(first),musical_identity(first))
+        self.assertEqual(report["concerns"],[])
+        self.assertEqual(report["outside_key_duration_fraction"],0.)
+
     def test_compact_neural_density_recovery(self):
         from producer_brain import compact_sleep_phrase
         notes=[]
