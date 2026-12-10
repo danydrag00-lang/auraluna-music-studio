@@ -234,6 +234,48 @@ def evaluate(midi, request):
             "longest_gap":gap,"instrument_note_counts":counts,"instrument_note_shares":shares,
             "phrase_repetition":recurrence,"concerns":concerns,"eligible":not concerns,"artistic_approval":False}
 
+def musical_identity(midi):
+    """Duration-weighted key estimate and upper voice, not artistic approval."""
+    notes=sorted((n for t in midi.instruments if not t.is_drum for n in t.notes),key=lambda n:(n.start,n.pitch))
+    if not notes:raise ValueError("Empty musical identity")
+    weights=[0.]*12
+    groups=[]
+    for n in notes:
+        weights[n.pitch%12]+=max(.01,n.end-n.start)
+        if not groups or n.start-groups[-1][0].start>.08:groups.append([])
+        groups[-1].append(n)
+    profiles=((6.35,2.23,3.48,2.33,4.38,4.09,2.52,5.19,2.39,3.66,2.29,2.88),
+              (6.33,2.68,3.52,5.38,2.60,3.53,2.54,4.75,3.98,2.69,3.34,3.17))
+    def correlation(profile,root):
+        a=[weights[(root+i)%12] for i in range(12)]
+        am=statistics.mean(a);bm=statistics.mean(profile)
+        den=math.sqrt(sum((v-am)**2 for v in a)*sum((v-bm)**2 for v in profile))
+        return sum((v-am)*(w-bm) for v,w in zip(a,profile))/max(den,1e-9)
+    confidence,root,mode=max((correlation(p,r),r,m) for m,p in enumerate(profiles) for r in range(12))
+    top=[max(n.pitch for n in g) for g in groups]
+    shapes=[tuple(sorted(set(n.pitch%12 for n in g))) for g in groups]
+    chords=[s for s in shapes if len(s)>=2]
+    return {"root":root,"mode":"minor" if mode else "major","confidence":confidence,
+            "pitch_weights":weights,"upper_voice":top,"chord_shapes":chords,
+            "block_fraction":sum(len(g)>=3 for g in groups)/len(groups),
+            "same_chord_fraction":sum(a==b for a,b in zip(chords,chords[1:]))/max(1,len(chords)-1),
+            "melodic_motion":sum(a!=b for a,b in zip(top,top[1:]))/max(1,len(top)-1)}
+
+def continuity_review(midi,reference=None,previous=None):
+    current=musical_identity(midi)
+    ref=reference or current
+    allowed={(ref["root"]+i)%12 for i in ((0,2,3,5,7,8,10) if ref["mode"]=="minor" else (0,2,4,5,7,9,11))}
+    weights=current["pitch_weights"]
+    outside=sum(w for i,w in enumerate(weights) if i not in allowed)/max(sum(weights),1e-9)
+    jump=abs(current["upper_voice"][0]-previous["upper_voice"][-1]) if previous else None
+    concerns=[]
+    if current["block_fraction"]>.65 and current["same_chord_fraction"]>.60:concerns.append("repeated block chords without harmonic movement")
+    if len(current["upper_voice"])>=12 and current["melodic_motion"]<.30:concerns.append("insufficient upper voice development")
+    # Permit passing chromaticism and relative-key movement.
+    if ref["confidence"]>=.35 and outside>.30:concerns.append("section drifts from established tonal centre")
+    if jump is not None and jump>19:concerns.append("abrupt upper voice register change at section boundary")
+    return {"identity":current,"reference_root":ref["root"],"reference_mode":ref["mode"],"outside_key_duration_fraction":outside,"boundary_upper_voice_jump":jump,"concerns":concerns,"scope":"MIDI harmonic and melodic continuity proxies; not listening approval"}
+
 def produce(request, output, provider, candidates=3, timeout=300):
     import pretty_midi
     output = Path(output).resolve()
@@ -275,6 +317,13 @@ def produce(request, output, provider, candidates=3, timeout=300):
                 if original_report["phrase_repetition"]["max_match"] >= .80 and brief["seconds"] >= 30:
                     report["concerns"].append("original neural score excessively repetitive")
                     report["eligible"] = False
+                if brief.get("continuous_music"):
+                    reference=musical_identity(pretty_midi.PrettyMIDI(brief["reference_midi"])) if brief.get("reference_midi") else None
+                    previous=musical_identity(pretty_midi.PrettyMIDI(brief["previous_midi"])) if brief.get("previous_midi") else None
+                    continuity=continuity_review(midi,reference,previous)
+                    report["continuity"]=continuity
+                    report["concerns"].extend(continuity["concerns"])
+                    report["eligible"]=not report["concerns"]
                 report["original_neural_density"] = original_report["density"]
                 report["sleep_performance_edit"] = brief.get("mood") == "deep_sleep" and brief["programs"] == [0]
                 midi.write(str(path))
