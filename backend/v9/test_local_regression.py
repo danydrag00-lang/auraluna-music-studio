@@ -4,6 +4,20 @@ from producer_brain import shape_sleep, evaluate
 from request import normalize, command
 
 class Regression(unittest.TestCase):
+    def test_piano_note_awareness(self):
+        from producer_brain import piano_note_review
+        def notes(pitches):
+            return [NS(pitch=p,start=float(i),end=i+.8,velocity=40) for i,p in enumerate(pitches)]
+        static=piano_note_review(notes([60]*12))
+        self.assertTrue(static["hard_reject"])
+        self.assertEqual(static["note_counts"],{"C4":12})
+        melody=notes([60,62,64,67,65,64,62,60,60,64,67,60])
+        bass=[NS(pitch=36,start=float(i),end=i+.8,velocity=32) for i in range(12)]
+        self.assertFalse(piano_note_review(melody+bass)["hard_reject"])
+        self.assertTrue(piano_note_review(notes([109]))["hard_reject"])
+        chord=[NS(pitch=p,start=float(i),end=i+.8,velocity=40) for i in range(12) for p in (48,60,64)]
+        self.assertTrue(piano_note_review(chord)["hard_reject"])
+
     def test_advisory_music_selection(self):
         from producer_brain import advisory_mode,rank_music
         req=dict(continuous_music=True,mood="deep_sleep",programs=[0])
