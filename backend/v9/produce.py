@@ -64,7 +64,7 @@ def seed_for(*parts):return int(hashlib.sha256(":".join(map(str,(creative_seed,*
 if not job_id.isalnum():p.error("Job ID must be alphanumeric")
 job=ROOT/"jobs"/job_id; job.mkdir(parents=True,exist_ok=True)
 manifest=job/"job.json"
-config={"quality_revision":55,"mastering":a.mastering,"seed_variation":a.seed_variation,"seed":creative_seed,"aac_mode":a.aac_mode,"tuning":a.tuning,"nature_layers":a.nature_layers,"composition":a.composition,"engine":a.engine,"preset":a.preset,"seconds":a.seconds,"format":a.format,"variations":a.variations}
+config={"quality_revision":56,"mastering":a.mastering,"seed_variation":a.seed_variation,"seed":creative_seed,"aac_mode":a.aac_mode,"tuning":a.tuning,"nature_layers":a.nature_layers,"composition":a.composition,"engine":a.engine,"preset":a.preset,"seconds":a.seconds,"format":a.format,"variations":a.variations}
 if a.bpm is not None:config['bpm']=a.bpm
 if a.engine=='trained' and a.preset=='deep_sleep':
     config['sleep_effects']={k:os.environ.get('AURALUNA_SLEEP_'+k.upper(),default) for k,default in [('touch','expressive'),('denoise','off'),('reverb','off')]}
@@ -539,6 +539,11 @@ for v in range(1,a.variations+1):
             if a.mastering=="sleep":fade=np.sin(np.pi*.5*fade)
             elif a.mastering=="spa" or mood=="meditation":fade=.5-.5*np.cos(np.pi*fade)
             x*=fade[:,None]*(10**(master_gain/20))
+            if a.engine=="trained" and a.preset=="deep_sleep" and instruments=="steinway_b":
+                # Whole-track time axis: soften the first minute, including the first seam.
+                # Start audibly, then smoothly approach the normal body level.
+                intro=np.clip(ix/(min(60.,a.seconds)*SR),0.,1.)
+                x*= (10**((-3.*(.5+.5*np.cos(np.pi*intro)))/20))[:,None]
             limit=10**(peak_ceiling/20)
             if not np.isfinite(x).all():raise RuntimeError("Invalid samples in master")
             stats["limited_samples"]+=int(np.count_nonzero(np.abs(x)>limit))
@@ -566,7 +571,7 @@ for v in range(1,a.variations+1):
     # Analyse short decoded windows only: bounded memory even for hour-long tracks.
     calm_opening=mood in ("deep_sleep","luxury_spa","meditation") or a.mastering in ("sleep","spa")
     def opening_review(path):
-        seconds=min(30,a.seconds)
+        seconds=min(60,a.seconds)
         data=subprocess.check_output(["ffmpeg","-v","error","-i",str(path),"-t",str(seconds),"-ar",str(SR),"-ac","2","-f","f32le","pipe:1"])
         x=np.frombuffer(data,dtype="<f4").reshape(-1,2)
         if not len(x) or not np.isfinite(x).all():raise RuntimeError("Invalid decoded opening")
@@ -791,13 +796,14 @@ for v in range(1,a.variations+1):
     failures=[]
     if quality["opening_audio_review"]["status"]=="review_required":failures.append("opening peak exceeds calm introduction limit")
     if a.engine=="trained" and a.preset=="deep_sleep" and instruments=="steinway_b":
-        raw=subprocess.check_output(["ffmpeg","-v","error","-i",str(temp),"-t","8","-ar",str(SR),"-ac","2","-f","f32le","pipe:1"])
+        raw=subprocess.check_output(["ffmpeg","-v","error","-i",str(temp),"-t",str(min(60,a.seconds)),"-ar",str(SR),"-ac","2","-f","f32le","pipe:1"])
         decoded=np.frombuffer(raw,dtype="<f4").reshape(-1,2)
         blocks=decoded[:len(decoded)//4800*4800].reshape(-1,4800,2)
         levels=np.sqrt(np.mean(blocks**2,axis=(1,2)))
         hits=np.flatnonzero(levels>max(float(levels.max())*.04,10**(-55/20))) if len(levels) else []
         onset=float(hits[0])*.1 if len(hits) else None
         quality["opening_audio_review"]["decoded_activity_onset_seconds"]=onset
+        quality["opening_audio_review"]["first_minute_diagnostics"]={"seconds":len(decoded)/SR,"peak_dbfs":20*math.log10(max(float(np.max(np.abs(decoded))),1e-12)),"rms_dbfs":20*math.log10(max(float(np.sqrt(np.mean(decoded**2,dtype=np.float64))),1e-12)),"scope":"Decoded opening peak and RMS, not listening approval"}
         if onset is None or onset>2.0:failures.append("delayed decoded piano opening")
     loud=quality["loudness"]
     if loud["status"]!="measured":failures.append("decoded loudness unavailable")
