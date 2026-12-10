@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path
 import pretty_midi as pm
-from piano_provider import configuration, digest, perform, validate
+from piano_provider import configuration, digest, perform, validate, expression_diagnostics
 
 class ProviderTests(unittest.TestCase):
     def setUp(self):
@@ -53,6 +53,25 @@ class ProviderTests(unittest.TestCase):
         self.assertFalse(report["artistic_approval"])
         self.assertTrue(dest.exists())
         self.assertFalse(dest.with_suffix(".request.json").exists())
+    def test_expression_identity_is_not_artistic_approval(self):
+        src=self.midi("score.mid")
+        report=expression_diagnostics(src,src)
+        self.assertEqual(report["unchanged_note_fraction"],1)
+        self.assertFalse(report["artistic_approval"])
+        self.assertAlmostEqual(report["duration_ratio"]["mean"],1)
+        self.assertEqual(report["velocity_change"]["mean"],0)
+    def test_expression_change_is_measured(self):
+        src=self.midi("score.mid")
+        dest=self.root/"changed.mid"
+        m=pm.PrettyMIDI(str(src))
+        n=m.instruments[0].notes[0]
+        n.velocity+=12
+        n.start+=.05
+        m.write(str(dest))
+        report=expression_diagnostics(src,dest)
+        self.assertEqual(report["unchanged_note_fraction"],0)
+        self.assertEqual(report["velocity_change"]["mean"],12)
+        self.assertAlmostEqual(report["onset_change_ms"]["mean"],50,delta=5)
     def test_invalid_output_cleanup(self):
         self.provider.write_text("import json,sys\nr=json.load(open(sys.argv[1]))\nopen(r['output'],'wb').write(b'invalid')\n")
         self.data["provider_sha256"]=digest(self.provider)
