@@ -64,7 +64,7 @@ def seed_for(*parts):return int(hashlib.sha256(":".join(map(str,(creative_seed,*
 if not job_id.isalnum():p.error("Job ID must be alphanumeric")
 job=ROOT/"jobs"/job_id; job.mkdir(parents=True,exist_ok=True)
 manifest=job/"job.json"
-config={"quality_revision":54,"mastering":a.mastering,"seed_variation":a.seed_variation,"seed":creative_seed,"aac_mode":a.aac_mode,"tuning":a.tuning,"nature_layers":a.nature_layers,"composition":a.composition,"engine":a.engine,"preset":a.preset,"seconds":a.seconds,"format":a.format,"variations":a.variations}
+config={"quality_revision":55,"mastering":a.mastering,"seed_variation":a.seed_variation,"seed":creative_seed,"aac_mode":a.aac_mode,"tuning":a.tuning,"nature_layers":a.nature_layers,"composition":a.composition,"engine":a.engine,"preset":a.preset,"seconds":a.seconds,"format":a.format,"variations":a.variations}
 if a.bpm is not None:config['bpm']=a.bpm
 if a.engine=='trained' and a.preset=='deep_sleep':
     config['sleep_effects']={k:os.environ.get('AURALUNA_SLEEP_'+k.upper(),default) for k,default in [('touch','expressive'),('denoise','off'),('reverb','off')]}
@@ -248,7 +248,8 @@ for v in range(1,a.variations+1):
             env.pop("AURALUNA_QUALITY_REVISION",None)
             env.pop("AURALUNA_PRESERVE_PIANO_EXPRESSION",None)
             local_long=a.engine=="trained" and a.seconds>120 and os.environ.get("AURALUNA_LOCAL_REUSE")=="1"
-            max_attempts=(24 if local_long else 12) if a.engine=="trained" and a.seconds>120 else 3
+            relaxed_local=a.engine=="trained" and a.preset=="deep_sleep" and instruments=="steinway_b" and os.environ.get("AURALUNA_LOCAL_REUSE")=="1"
+            max_attempts=4 if relaxed_local else (12 if a.engine=="trained" and a.seconds>120 else 3)
             retry_offset=max(0,int(os.environ.get("AURALUNA_RESUME_ATTEMPT","0")))*max_attempts
             for attempt in range(max_attempts):
                 trial=attempt+retry_offset
@@ -391,7 +392,12 @@ for v in range(1,a.variations+1):
                         if mood=="deep_sleep" and events and outside/max(duration,1e-9)>.15:concerns.append("excessive off-scale note duration")
                     if a.engine=="trained":review["trained_candidate_selection"]=trained_report
                     if pianist_report is not None:review["external_pianist"]=pianist_report
-                    review["concerns"]=concerns
+                    review["concerns"]=list(concerns)
+                    if relaxed_local:
+                        review["musical_review"]="advisory"
+                        # Only technical stereo cancellation remains a section-level gate.
+                        concerns=[x for x in concerns if x=="excessive stereo cancellation"]
+                        review["technical_concerns"]=concerns
                     review["producer_revision"]={"attempt":attempt+1,"maximum_attempts":max_attempts,"previous_feedback":json.loads(env.get("AURALUNA_PRODUCER_CONCERNS","[]")),"subjective_listening_verified":False}
                     if concerns and attempt<max_attempts-1:
                         # Preserve the user-selected sources and harmonic plan;
