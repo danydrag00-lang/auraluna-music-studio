@@ -4,6 +4,26 @@ from producer_brain import shape_sleep, evaluate
 from request import normalize, command
 
 class Regression(unittest.TestCase):
+    def test_align_section_register(self):
+        from producer_brain import align_section_register, continuity_review
+        notes=[NS(pitch=p,start=float(i),end=i+.8,velocity=35) for i,p in enumerate([80,77,79,75,77,72])]
+        midi=NS(instruments=[NS(program=0,is_drum=False,notes=notes)])
+        before=[(n.pitch,n.start,n.end) for n in notes]
+        previous={"upper_voice":[53,55,56]}
+        result=align_section_register(midi,previous)
+        self.assertEqual(result["before"],24)
+        self.assertEqual(result["after"],0)
+        self.assertEqual(result["octave_shift"],-24)
+        self.assertTrue(all(n.pitch-p==-24 and n.start==s and n.end==e for n,(p,s,e) in zip(notes,before)))
+        self.assertNotIn("abrupt upper voice register change at section boundary",continuity_review(midi,previous=previous)["concerns"])
+    def test_register_alignment_does_not_force_invalid_range(self):
+        from producer_brain import align_section_register
+        notes=[NS(pitch=p,start=0.,end=1.,velocity=35) for p in (28,84)]
+        midi=NS(instruments=[NS(program=0,is_drum=False,notes=notes)])
+        result=align_section_register(midi,{"upper_voice":[48]})
+        self.assertEqual(result["octave_shift"],0)
+        self.assertEqual([n.pitch for n in notes],[28,84])
+
     def test_continuity_rejects_static_block_chords(self):
         from producer_brain import continuity_review
         notes=[NS(pitch=p,start=float(i),end=i+.8,velocity=35) for i in range(24) for p in (48,60,64)]
