@@ -50,7 +50,7 @@ class Regression(unittest.TestCase):
         chords=[[48,60,64],[50,62,65],[43,59,67],[45,60,64],[41,57,65]]
         for i in range(126):
             for pitch in chords[(i//5+i//13)%len(chords)]:
-                notes.append(NS(pitch=pitch,start=i*.28,end=i*.28+.26,velocity=42))
+                notes.append(NS(pitch=pitch,start=i*.36,end=i*.36+.34,velocity=42))
         midi=NS(instruments=[NS(program=0,is_drum=False,notes=notes,control_changes=[])])
         req=dict(mood="deep_sleep",programs=[0],seconds=59)
         recovered=compact_sleep_phrase(midi,req)
@@ -61,6 +61,12 @@ class Regression(unittest.TestCase):
         self.assertEqual(len(notes),378)
         self.assertEqual(len(phrase.instruments[0].notes)%3,0)
         self.assertGreater(max(n.end for n in phrase.instruments[0].notes),57.5)
+    def test_compact_recovery_rejects_impossible_density(self):
+        from producer_brain import compact_sleep_phrase
+        notes=[NS(pitch=p,start=i*.28,end=i*.28+.26,velocity=42) for i in range(126) for p in (48,60,64)]
+        midi=NS(instruments=[NS(program=0,is_drum=False,notes=notes,control_changes=[])])
+        self.assertIsNone(compact_sleep_phrase(midi,dict(mood="deep_sleep",programs=[0],seconds=59)))
+
     def test_compact_recovery_rejects_unusable_phrase(self):
         from producer_brain import compact_sleep_phrase
         midi=NS(instruments=[NS(program=0,is_drum=False,notes=[NS(pitch=60,start=0.,end=1.,velocity=40)],control_changes=[])])
