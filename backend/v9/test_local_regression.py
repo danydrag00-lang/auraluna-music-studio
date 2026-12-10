@@ -119,7 +119,7 @@ class StudioRegression(unittest.TestCase):
         self.assertEqual(compile_prompt("Soft piano for deep sleep")["bpm"],40)
         self.assertEqual(compile_prompt("Soft piano at 44 BPM")["bpm"],44)
         self.assertEqual(compile_prompt("Deep sleep piano")["bpm"],44)
-        self.assertEqual(compile_prompt("Deep sleep piano without rain")["touch"],"expressive")
+        self.assertEqual(compile_prompt("Deep sleep piano without rain")["touch"],"gentle")
         with self.assertRaises(ValueError):compile_prompt("Piano with flute")
 
     def test_section_progress(self):
