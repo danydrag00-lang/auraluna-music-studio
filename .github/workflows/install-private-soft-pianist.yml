@@ -1,0 +1,56 @@
+name: Install private soft pianist
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: private-soft-pianist-install
+  cancel-in-progress: false
+jobs:
+  install:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install Kaggle client
+        run: python -m pip install kaggle
+      - name: Validate checkpoint and create private dataset
+        env:
+          KAGGLE_API_TOKEN: ${{ secrets.KAGGLE_API_TOKEN }}
+          SOFT_PIANO_CHECKPOINT: ${{ secrets.SOFT_PIANO_CHECKPOINT }}
+        shell: bash
+        run: |
+          set +x
+          test -n "$KAGGLE_API_TOKEN" || { echo "Missing Kaggle token"; exit 1; }
+          test -n "$SOFT_PIANO_CHECKPOINT" || { echo "Missing private checkpoint secret"; exit 1; }
+          export PRIVATE_DIR="$(mktemp -d)"
+          trap 'rm -rf "$PRIVATE_DIR"' EXIT
+          python - <<'PY'
+          import json, os, hashlib, math
+          from pathlib import Path
+          p=Path(os.environ["PRIVATE_DIR"])
+          try:
+              d=json.loads(os.environ["SOFT_PIANO_CHECKPOINT"])
+              m,r=d["model"],d["report"]
+              assert m["architecture"]=="9-10-4 tanh MLP"
+              assert r["license"]=="CC-BY-4.0"
+              assert all(r["trained_test_mae"][i]<r["baseline_test_mae"][i] for i in (0,1))
+              for k,n,l in [("w1",10,9),("w2",4,10)]:
+                  assert len(m[k])==n and all(len(row)==l and all(math.isfinite(v) for v in row) for row in m[k])
+              for k,n in [("b1",10),("b2",4),("baseline",4),("scales",4)]:
+                  assert len(m[k])==n and all(math.isfinite(v) for v in m[k])
+              assert min(m["scales"])>0
+          except Exception:
+              raise SystemExit("Checkpoint failed validation") from None
+          checkpoint=p/"soft_piano_experimental_v1.json"
+          checkpoint.write_text(json.dumps(d,separators=(",",":")))
+          def digest(f): return hashlib.sha256(f.read_bytes()).hexdigest()
+          manifest=dict(schema=1,training_source="human_performance",synthetic_only=False,commercial_use=True,validated_styles=["deep_sleep"],experimental_activation=True,production_ready=False,maximum_test_seconds=60,checkpoint=checkpoint.name,checkpoint_sha256=digest(checkpoint),provider_sha256=digest(Path("backend/v9/soft_piano_adapter.py")),scope="Experimental soft dynamics and articulation only; no artistic approval")
+          (p/"manifest.json").write_text(json.dumps(manifest,indent=2))
+          (p/"dataset-metadata.json").write_text(json.dumps({"title":"Auraluna Private Soft Pianist V1","id":"dhanushdrag/auraluna-soft-pianist-v1","licenses":[{"name":"other"}],"description":"Private experimental model; Vienna 4x22 Piano Corpus attribution in checkpoint. Not production approved."}))
+          PY
+          unset SOFT_PIANO_CHECKPOINT
+          kaggle datasets create -p "$PRIVATE_DIR" -q >/dev/null 2>&1 || { echo "Private dataset creation failed; check Kaggle account or existing dataset. No overwrite attempted."; exit 1; }
+          echo "Private dataset creation submitted. Verify readiness in Kaggle."
