@@ -238,6 +238,51 @@ def local_sleep_flow(notes):
     if jumps:concerns.append("abrupt local register or touch change")
     return {"stalls":stalls,"loops":loops,"jumps":jumps,"concerns":concerns}
 
+def phrase_intention(seed,previous_identity=None):
+    """Choose a tonal intention before inference; not a substitute for neural notes."""
+    import random
+    rng=random.Random(seed)
+    root=previous_identity["root"] if previous_identity else rng.choice([0,2,5,7,9])
+    mode=previous_identity["mode"] if previous_identity else "major"
+    minor=mode=="minor"
+    degrees=(0,3,5,7,10) if minor else (0,2,4,7,9)
+    destination=(root+rng.choice((3,10) if minor else (4,9)))%12
+    return {"root":root,"mode":mode,"pitch_classes":[(root+d)%12 for d in degrees],
+            "destination_pitch_class":destination,"phrase_seconds":[6,10],
+            "rest_seconds":[4,8],"contour":"falling","maximum_interval_semitones":5,
+            "scope":"Pre-inference selection intention; neural provider is not directly conditioned on these fields"}
+
+def worked_line_review(notes,plan):
+    """Rank neural material against the supplied worked-line method."""
+    groups=[]
+    for n in sorted(notes,key=lambda n:(n.start,n.pitch)):
+        if not groups or n.start-groups[-1][0].start>.08:groups.append([])
+        groups[-1].append(n)
+    line=[max(g,key=lambda n:n.pitch) for g in groups if max(n.pitch for n in g)>=60]
+    phrases=[]
+    for n in line:
+        if not phrases or n.start-phrases[-1][-1].end>=2:phrases.append([])
+        phrases[-1].append(n)
+    phrases=[p for p in phrases if len(p)>=3]
+    fit=sum(n.pitch%12 in plan["pitch_classes"] for n in line)/max(1,len(line))
+    ends=[p[-1].pitch%12 for p in phrases]
+    destinations=sum(x==plan["destination_pitch_class"] for x in ends)/max(1,len(ends))
+    root_ends=sum(x==plan["root"] for x in ends)/max(1,len(ends))
+    breath=[b[0].start-a[-1].end for a,b in zip(phrases,phrases[1:])]
+    lower_answers=sum(statistics.mean(n.pitch for n in b)<statistics.mean(n.pitch for n in a) for a,b in zip(phrases,phrases[1:]))
+    durations=[p[-1].end-p[0].start for p in phrases]
+    # A held upper note crossing a new lower onset approximates a harmonic suspension.
+    bass=[n for n in notes if n.pitch<60]
+    held=sum(any(n.start+.1<b.start<n.end-.1 for b in bass) for n in line)
+    penalty=6*(1-fit)+2*root_ends
+    if ends:penalty+=2*(1-destinations)
+    if durations:penalty+=2*sum(not 6<=d<=10 for d in durations)/len(durations)
+    if breath:penalty+=3*sum(not 4<=d<=8 for d in breath)/len(breath)+2*(1-lower_answers/len(breath))
+    return {"scale_fit":fit,"destination_fraction":destinations,"tonic_ending_fraction":root_ends,
+            "phrase_seconds":durations,"rest_seconds":breath,"lower_answers":lower_answers,
+            "held_over_lower_onset_count":held,"penalty":penalty,
+            "scope":"Selection proxies, not verified chord changes or rhythm-first neural conditioning"}
+
 def reference_wind_down(notes,seconds):
     """Reference-based wind-down diagnostics, not a clinical or learned model."""
     groups=[]
@@ -520,6 +565,10 @@ def produce(request, output, provider, candidates=3, timeout=300):
         raise ValueError("Choose 1–5 candidates")
     reports = []
     winner = None
+    plan=None
+    if request.get("mood")=="deep_sleep" and request["programs"]==[0]:
+        prior=musical_identity(pretty_midi.PrettyMIDI(request["reference_midi"])) if request.get("reference_midi") else None
+        plan=phrase_intention(int(request.get("seed",0)),prior)
     with tempfile.TemporaryDirectory(dir=output.parent) as tmp:
         for index in range(candidates):
             path = Path(tmp)/f"candidate_{index}.mid"
@@ -532,6 +581,7 @@ def produce(request, output, provider, candidates=3, timeout=300):
             profile_index = (int(request.get("retry", 0)) + index) % len(profiles)
             temperature, top_p, top_k = profiles[profile_index]
             brief["sampling"] = dict(temperature=temperature, top_p=top_p, top_k=top_k)
+            if plan:brief["phrase_intention"]=plan
             input_path.write_text(json.dumps(brief))
             try:
                 if provider.name=="skytnt_provider.py" and __import__("os").environ.get("AURALUNA_LOCAL_REUSE")=="1":
@@ -582,6 +632,11 @@ def produce(request, output, provider, candidates=3, timeout=300):
                     ref=reference_wind_down(notes,float(brief["seconds"]))
                     selection_score-=ref["penalty"]
                     report["reference_wind_down"]=ref
+                    if plan:
+                        worked=worked_line_review(notes,plan)
+                        selection_score-=worked["penalty"]
+                        report["worked_line_review"]=worked
+                        report["phrase_intention"]=plan
                 report["selection_score"]=selection_score
                 report["score_is_not_approval"]=True
                 if not (report.get("piano_note_review") or {}).get("hard_reject") and not (report.get("local_sleep_flow") or {}).get("concerns") and not (report.get("reference_wind_down") or {}).get("repeated_hook_lengths") and (report["eligible"] or (advisory_mode(brief) and not report.get("continuity",{}).get("concerns"))) and (winner is None or selection_score>winner[0]):
