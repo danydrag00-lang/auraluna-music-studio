@@ -1,6 +1,7 @@
-import {importPiano,renderPiano} from "./browser-piano-render.mjs";
+import {importPiano,renderPiano,validateBank} from "./browser-piano-render.mjs";
 import {validateCheckpoint} from "./soft-piano-local.mjs";
 import {restoreAssets,saveAssets,clearAssets} from "./browser-private-store.mjs";
+import {fetchAsset,fetchJson} from "./browser-asset-sync.mjs";
 const $=id=>document.getElementById(id);let url,saved,busy=false;
 const status=msg=>$("status").textContent=msg;
 // Reuse the existing remembered-device credential; never request Kaggle secrets.
@@ -31,7 +32,7 @@ function showAssets(){
  $("clear-assets").disabled=busy||!saved;
 }
 $("generate").disabled=true;
-try{saved=await restoreAssets();status(saved?"Saved assets restored automatically.":"Select private assets for first-time installation.");}catch(e){status("Local cache unavailable: "+e.message);}
+try{saved=await restoreAssets();status(saved?"Saved assets restored automatically.":"Private assets are retrieved automatically when generating, using your saved connection.");}catch(e){status("Local cache unavailable: "+e.message);}
 showAssets();$("generate").disabled=false;
 $("clear-assets").onclick=async()=>{
  if(busy)return;
@@ -43,13 +44,15 @@ $("generate").onclick=async()=>{
  try{
   const c=$("checkpoint").files[0],s=$("score").files[0],bank=$("bank").files;
   status("Validating private files");
-  const checkpoint=c?JSON.parse(await c.text()):saved?.checkpoint,score=s?JSON.parse(await s.text()):saved?.score,rows=bank.length?await importPiano(bank):saved?.rows;
-  if(!checkpoint||!rows?.length||!score)throw Error("First-time setup requires a checkpoint, acoustic bank and licensed piano score.");
+  const checkpoint=c?JSON.parse(await c.text()):saved?.checkpoint||await fetchJson("checkpoint"),score=s?JSON.parse(await s.text()):saved?.score,rows=bank.length?await importPiano(bank):saved?.rows||validateBank(await fetchJson("manifest"));
+  if(!checkpoint||!rows?.length)throw Error("Private assets unavailable");
+  validateCheckpoint(checkpoint);saved={checkpoint,rows,score};await saveAssets(saved);
+  if(!score)throw Error("Private model and bank index installed. Trained composition is not yet available; an existing licensed score is required.");
   validateCheckpoint(checkpoint);
-  const result=await renderPiano(checkpoint,score.notes,{bpm:score.bpm,seconds:score.seconds},rows,status);
+  const result=await renderPiano(checkpoint,score.notes,{bpm:score.bpm,seconds:score.seconds},rows,status,async r=>{if(r.file)return r.file;status("Downloading verified acoustic recording");const bytes=await fetchAsset("sample",r.id);const digest=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",bytes)),b=>b.toString(16).padStart(2,"0")).join("");if(digest!==r.id)throw Error("Recording checksum mismatch");r.file=new Blob([bytes],{type:"audio/wav"});await saveAssets({checkpoint,rows,score});return r.file;});
   saved={checkpoint,score,rows};
   let storageNote="";
-  if(c||s||bank.length){try{await saveAssets(saved);for(const id of ["checkpoint","bank","score"])$(id).value="";}catch(e){storageNote=" Private cache could not be saved: "+e.message;}}
+  {try{await saveAssets(saved);for(const id of ["checkpoint","bank","score"])$(id).value="";}catch(e){storageNote=" Private cache could not be saved: "+e.message;}}
   url=URL.createObjectURL(result.blob);$("audio").src=url;$("download").href=url;$("report").textContent=JSON.stringify(result.report,null,2);$("result").hidden=false;status("Local render completed. Listening review required."+storageNote);
  }catch(e){status(e.message);}finally{busy=false;$("generate").disabled=false;showAssets();}
 };
