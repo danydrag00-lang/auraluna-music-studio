@@ -2,6 +2,7 @@
 Only the composition stage generates notes. Render views never compose.
 """
 import os
+import json
 from pathlib import Path
 
 def append_phrase(master, phrase, offset, duration):
@@ -63,11 +64,15 @@ def build_master(folder,seconds,phrase_seconds,request,provider,seed_for_phrase)
                 candidate=phrase.with_suffix(".candidate.mid")
                 candidate.unlink(missing_ok=True)
                 try:
-                    produce(dict(request,seconds=span,continuous_music=True,
+                    review=produce(dict(request,seconds=span,continuous_music=True,compare_candidates=True,
                                  previous_midi=str(previous) if i else None,
                                  reference_midi=str(first) if first else None,
                                  seed=seed_for_phrase(i,attempt),retry=attempt),
-                            candidate,provider,candidates=1)
+                            candidate,provider,candidates=2)
+                    audit=phrase.with_suffix('.review.json')
+                    temporary=audit.with_suffix('.tmp')
+                    temporary.write_text(json.dumps(review,indent=2))
+                    os.replace(temporary,audit)
                     os.replace(candidate,phrase)
                     break
                 except (ValueError,RuntimeError) as exc:
