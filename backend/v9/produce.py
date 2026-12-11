@@ -64,7 +64,7 @@ def seed_for(*parts):return int(hashlib.sha256(":".join(map(str,(creative_seed,*
 if not job_id.isalnum():p.error("Job ID must be alphanumeric")
 job=ROOT/"jobs"/job_id; job.mkdir(parents=True,exist_ok=True)
 manifest=job/"job.json"
-config={"quality_revision":59,"mastering":a.mastering,"seed_variation":a.seed_variation,"seed":creative_seed,"aac_mode":a.aac_mode,"tuning":a.tuning,"nature_layers":a.nature_layers,"composition":a.composition,"engine":a.engine,"preset":a.preset,"seconds":a.seconds,"format":a.format,"variations":a.variations}
+config={"quality_revision":60,"mastering":a.mastering,"seed_variation":a.seed_variation,"seed":creative_seed,"aac_mode":a.aac_mode,"tuning":a.tuning,"nature_layers":a.nature_layers,"composition":a.composition,"engine":a.engine,"preset":a.preset,"seconds":a.seconds,"format":a.format,"variations":a.variations}
 if a.bpm is not None:config['bpm']=a.bpm
 if a.engine=='trained' and a.preset=='deep_sleep':
     config['sleep_effects']={k:os.environ.get('AURALUNA_SLEEP_'+k.upper(),default) for k,default in [('touch','expressive'),('denoise','off'),('reverb','off')]}
@@ -651,7 +651,15 @@ for v in range(1,a.variations+1):
                 if attempt==2:raise RuntimeError("Encoded audio exceeds true-peak ceiling after retries")
                 if tp>true_peak_limit:gain-=tp-true_peak_limit+.5
             dynamics.append({"profile":profile_index,"decoded_lufs":out_lufs,"decoded_range_lu":out_range,"decoded_true_peak_dbtp":tp,"encoding_attempts":attempt+1})
-            if a.mastering!="sleep" or a.seconds<30 or (out_range<=8 and -30<=out_lufs<=-24):
+            local_rises=[]
+            if a.engine=="trained" and a.preset=="deep_sleep" and a.mastering=="sleep":
+                from sleep_audio_review import inspect as review_sleep_master
+                audit=review_sleep_master(temp,SR)
+                local_rises=[e for e in audit["events"] if e["type"]=="abrupt_level_rise"]
+                dynamics[-1]["local_level_rises"]=local_rises
+                if local_rises:
+                    print(f"Sleep mastering: {len(local_rises)} abrupt level rises; trying next bounded dynamics profile",flush=True)
+            if (a.mastering!="sleep" or a.seconds<30 or (out_range<=8 and -30<=out_lufs<=-24)) and not local_rises:
                 accepted=True
                 break
             print(f"Sleep mastering revision {profile_index+1}: decoded {out_lufs:.1f} LUFS, {tp:.1f} dBTP, LRA {out_range:.1f} LU; revising dynamics",flush=True)
