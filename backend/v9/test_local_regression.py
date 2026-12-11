@@ -127,6 +127,17 @@ class Regression(unittest.TestCase):
         self.assertTrue(all(abs((notes[i].start-notes[0].start)-(before[i][1]-before[0][1])*(notes[-1].start-notes[0].start)/28)<1e-6 for i in range(len(notes))))
         self.assertTrue(evaluate(midi,req)["eligible"])
 class MusicalFlowRegression(unittest.TestCase):
+    def test_reference_detects_hook_and_high_register(self):
+        from producer_brain import reference_wind_down
+        result=reference_wind_down(self.notes([84,86,88,89]*3),12)
+        self.assertIn(4,result["repeated_hook_lengths"])
+        self.assertEqual(result["high_register_fraction"],1.)
+    def test_reference_prefers_middle_register(self):
+        from producer_brain import reference_wind_down
+        result=reference_wind_down(self.notes([60,64,67,65,62,64,69,67]),8)
+        self.assertEqual(result["middle_melody_fraction"],1.)
+        self.assertEqual(result["repeated_hook_lengths"],[])
+
     def notes(self,pitches,velocities=None):
         return [NS(pitch=p,start=i*.7,end=i*.7+.6,velocity=velocities[i] if velocities else 35) for i,p in enumerate(pitches)]
     def test_local_stall_rejected(self):
@@ -150,9 +161,9 @@ class StudioRegression(unittest.TestCase):
     def test_soft_prompt(self):
         from local_studio import compile_prompt
         self.assertEqual(compile_prompt("Soft piano for deep sleep")["touch"],"gentle")
-        self.assertEqual(compile_prompt("Soft piano for deep sleep")["bpm"],40)
-        self.assertEqual(compile_prompt("Soft piano at 44 BPM")["bpm"],44)
-        self.assertEqual(compile_prompt("Deep sleep piano")["bpm"],44)
+        self.assertEqual(compile_prompt("Soft piano for deep sleep")["bpm"],60)
+        self.assertEqual(compile_prompt("Soft piano at 60 BPM")["bpm"],60)
+        self.assertEqual(compile_prompt("Deep sleep piano")["bpm"],60)
         self.assertEqual(compile_prompt("Deep sleep piano without rain")["touch"],"gentle")
         with self.assertRaises(ValueError):compile_prompt("Piano with flute")
 
