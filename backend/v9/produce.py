@@ -64,7 +64,7 @@ def seed_for(*parts):return int(hashlib.sha256(":".join(map(str,(creative_seed,*
 if not job_id.isalnum():p.error("Job ID must be alphanumeric")
 job=ROOT/"jobs"/job_id; job.mkdir(parents=True,exist_ok=True)
 manifest=job/"job.json"
-config={"quality_revision":57,"mastering":a.mastering,"seed_variation":a.seed_variation,"seed":creative_seed,"aac_mode":a.aac_mode,"tuning":a.tuning,"nature_layers":a.nature_layers,"composition":a.composition,"engine":a.engine,"preset":a.preset,"seconds":a.seconds,"format":a.format,"variations":a.variations}
+config={"quality_revision":58,"mastering":a.mastering,"seed_variation":a.seed_variation,"seed":creative_seed,"aac_mode":a.aac_mode,"tuning":a.tuning,"nature_layers":a.nature_layers,"composition":a.composition,"engine":a.engine,"preset":a.preset,"seconds":a.seconds,"format":a.format,"variations":a.variations}
 if a.bpm is not None:config['bpm']=a.bpm
 if a.engine=='trained' and a.preset=='deep_sleep':
     config['sleep_effects']={k:os.environ.get('AURALUNA_SLEEP_'+k.upper(),default) for k,default in [('touch','expressive'),('denoise','off'),('reverb','off')]}
@@ -818,6 +818,19 @@ for v in range(1,a.variations+1):
         quality["opening_audio_review"]["decoded_activity_onset_seconds"]=onset
         quality["opening_audio_review"]["first_minute_diagnostics"]={"seconds":len(decoded)/SR,"peak_dbfs":20*math.log10(max(float(np.max(np.abs(decoded))),1e-12)),"rms_dbfs":20*math.log10(max(float(np.sqrt(np.mean(decoded**2,dtype=np.float64))),1e-12)),"scope":"Decoded opening peak and RMS, not listening approval"}
         if onset is None or onset>2.0:failures.append("delayed decoded piano opening")
+    if a.engine=="trained" and a.preset=="deep_sleep":
+        from sleep_audio_review import inspect as inspect_sleep_audio
+        sleep_review=inspect_sleep_audio(temp,SR)
+        quality["sleep_audio_review"]=sleep_review
+        if abs(sleep_review["seconds"]-a.seconds)>.25:
+            failures.append("decoded sleep duration mismatch")
+        if sleep_review["events"]:
+            kinds=sorted({e["type"] for e in sleep_review["events"]})
+            failures.append("sleep audio review: "+", ".join(kinds))
+        if a.bpm is None or not 35<=a.bpm<=60:
+            failures.append("sleep tempo outside 35–60 BPM policy")
+        if a.seconds>=3600 and temp.stat().st_size>=100_000_000:
+            failures.append("one-hour delivery exceeds 100 MB target")
     loud=quality["loudness"]
     if loud["status"]!="measured":failures.append("decoded loudness unavailable")
     elif loud["true_peak_dbtp"]>true_peak_limit:failures.append("true peak exceeds delivery limit")
@@ -846,7 +859,7 @@ for v in range(1,a.variations+1):
         if missing or forbidden or not tempo_ok:failures.append("explicit prompt constraints not met")
     elif ai_score is not None:
         quality["prompt_compliance"]={"status":"not_available","scope":"Worker did not provide explicit prompt constraints"}
-    quality["release_verification"]={"status":"rejected" if failures else "verified","checks":"decoded duration, loudness, true peak, silence, source licence policy, instrument coverage and render review","failures":failures,"artistic_listening":"not performed","policy_revision":1}
+    quality["release_verification"]={"status":"rejected" if failures else "verified","checks":"decoded duration, loudness, true peak, silence, source licence policy, instrument coverage and render review","failures":failures,"artistic_listening":"not performed","policy_revision":2}
     if failures:
         (folder/"quality_rejected.json").write_text(json.dumps(quality,indent=2))
         temp.unlink(missing_ok=True)
