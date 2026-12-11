@@ -70,7 +70,7 @@ def shape_sleep(midi, request):
         n.start=.12+(n.start-first)*scale
         n.end=.12+(n.end-first)*scale
         n.pitch+=shift
-        n.velocity=max(22,min(65,round((36 if gentle else 39)+.65*(n.velocity-center))))
+        n.velocity=max(22,min(65,round((36 if gentle else 39)+.90*(n.velocity-center))))
     # Preserve rolled chords and melodic notes. Only resolve overlapping reattacks
     # on the same key, which cannot be played as separate voices on a piano.
     last={}
@@ -82,7 +82,13 @@ def shape_sleep(midi, request):
             previous.end=n.start
         last[n.pitch]=n
     for t in tracks:
-        t.control_changes=[c for c in t.control_changes if c.number!=64]
+        # Preserve model-generated damper gestures on the same time axis as notes.
+        controls=[]
+        for c in getattr(t,"control_changes",[]):
+            if c.number==64 and first<=c.time<=end:
+                c.time=.12+(c.time-first)*scale
+                controls.append(c)
+        t.control_changes=controls
 
 def advisory_mode(request):
     return bool(request.get("continuous_music") and request.get("mood")=="deep_sleep" and request.get("programs")==[0])
@@ -118,7 +124,7 @@ def compact_sleep_phrase(midi, request):
         for t in phrase.instruments:
             t.notes=[n for n in t.notes if n.start<boundary-1e-7]
             for n in t.notes:n.end=min(n.end,boundary)
-            t.control_changes=[]
+            t.control_changes=[c for c in getattr(t,"control_changes",[]) if c.time<boundary]
         try:
             shape_sleep(phrase,dict(request,compact_neural_phrase=True))
             report=evaluate(phrase,request)
@@ -479,7 +485,7 @@ def produce(request, output, provider, candidates=3, timeout=300):
                 reports.append(report)
                 selection_score=rank_music(report) if advisory_mode(brief) else report["score"]
                 report["selection_score"]=selection_score
-                if not (report.get("piano_note_review") or {}).get("hard_reject") and (report["eligible"] or advisory_mode(brief)) and (winner is None or selection_score>winner[0]):
+                if not (report.get("piano_note_review") or {}).get("hard_reject") and (report["eligible"] or (advisory_mode(brief) and not report.get("continuity",{}).get("concerns"))) and (winner is None or selection_score>winner[0]):
                     winner = (selection_score,path,index)
                     # Local fast path only accepts a strong candidate after all existing MIDI gates.
                     if __import__("os").environ.get("AURALUNA_LOCAL_REUSE")=="1" and report["eligible"] and report["score"]>=90:
