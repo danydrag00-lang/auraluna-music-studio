@@ -97,6 +97,25 @@ def section_progress(log):
     except OSError:pass
     return latest
 
+def production_progress(log):
+    """Separate master score composition from audio rendering; never report synthetic completion."""
+    score=render=None
+    try:
+        with log.open(errors="replace") as stream:
+            for line in stream:
+                m=re.search(r"Master score: continuation (\d+)/(\d+) saved",line)
+                if m:score=tuple(map(int,m.groups()))
+                m=re.search(r"Variation 1: section (\d+)/(\d+) saved",line)
+                if m:render=tuple(map(int,m.groups()))
+    except OSError:pass
+    if render:
+        done,total=render
+        return dict(phase="mastering" if done>=total else "rendering",completedSections=done,totalSections=total,progress=min(95,60+35*done/max(1,total)))
+    if score:
+        done,total=score
+        return dict(phase="preparing audio" if done>=total else "composing",completedSections=done,totalSections=total,progress=min(60,60*done/max(1,total)))
+    return dict(phase="initialising",progress=0)
+
 def run_job(r,prompt="",profile=None,resume=0):
     global PROCESS
     try:
@@ -126,14 +145,14 @@ def run_job(r,prompt="",profile=None,resume=0):
             STATE["finished"]=time.monotonic()
 HTML="""<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>Auraluna Local Studio</title><style>
 body{background:#101014;color:#eee;font:16px system-ui;max-width:720px;margin:60px auto;padding:20px}textarea,select,button{font:inherit;border:1px solid #555;border-radius:9px;padding:12px;color:#eee;background:#202025}textarea{width:95%;min-height:100px}button{background:#a51e40;cursor:pointer;margin:12px 8px 12px 0}button:disabled{opacity:.45}pre{white-space:pre-wrap;color:#aaa;font-size:12px;max-height:220px;overflow:auto}a{color:#ff8eab}audio{width:100%}
-</style><h1>Auraluna Music Studio</h1><p>Local neural piano · automatic sleep profile · Mac · no Kaggle</p><p>Experimental solo Steinway deep sleep. Prompts must describe quiet piano sleep music; other instruments and ambience are not supported in this release.</p><textarea id=p>Smooth soft acoustic piano for deep sleep, warm tone, no metallic ringing or artificial reverb</textarea><p><label>Duration <select id=d><option value=30>30-second test</option><option value=60>1 minute</option><option value=1800>30 minutes (experimental)</option><option value=3600>60 minutes (experimental)</option></select></label></p><p><label>Piano touch <select id=touch><option value=auto>Automatic from prompt</option><option value=gentle>Soft acoustic piano</option><option value=expressive>Natural expressive piano</option></select></label></p><p><label>Noise reduction <select id=nr><option value=off>Off (natural piano)</option><option value=gentle>Gentle</option></select></label></p><p><label>Reverb <select id=rv><option value=off>Natural dry piano</option><option value=soft>Soft room</option><option value=warm>Warm room</option></select></label></p><button id=g>Generate Music</button><button id=c>Stop</button><button id=resume disabled>Resume saved production</button><p id=s>Ready</p><p id=profile></p><p id=timing aria-live="polite">Elapsed: —</p><progress id=progress max=100 value=0 style="width:100%"></progress><div id=o></div><pre id=l></pre><hr><h2>My Music Library</h2><button id=refresh>Refresh library</button><p id=library-status>Loading saved music…</p><div id=library></div><script>
+</style><h1>Auraluna Music Studio</h1><p>Local neural piano · Mac production candidate 38.5 · no Kaggle execution</p><p>Experimental solo Steinway deep sleep. Prompts must describe quiet piano sleep music; other instruments and ambience are not supported in this release.</p><textarea id=p>Smooth soft acoustic piano for deep sleep, warm tone, no metallic ringing or artificial reverb</textarea><p><label>Duration <select id=d><option value=30>30-second test</option><option value=60>1 minute</option><option value=300>5 minutes</option><option value=900>15 minutes</option><option value=1800>30 minutes (experimental)</option><option value=3600>60 minutes (experimental)</option></select></label></p><p><label>Piano touch <select id=touch><option value=auto>Automatic from prompt</option><option value=gentle>Soft acoustic piano</option><option value=expressive>Natural expressive piano</option></select></label></p><p><label>Noise reduction <select id=nr><option value=off>Off (natural piano)</option><option value=gentle>Gentle</option></select></label></p><p><label>Reverb <select id=rv><option value=off>Natural dry piano</option><option value=soft>Soft room</option><option value=warm>Warm room</option></select></label></p><button id=g>Generate Music</button><button id=c>Stop</button><button id=resume disabled>Resume saved production</button><p id=s>Ready</p><p id=profile></p><p id=timing aria-live="polite">Elapsed: —</p><progress id=progress max=100 value=0 style="width:100%"></progress><div id=o></div><pre id=l></pre><hr><h2>My Music Library</h2><button id=refresh>Refresh library</button><p id=library-status>Loading saved music…</p><div id=library></div><script>
 const token="__TOKEN__",q=id=>document.getElementById(id);
 async function api(path,body){let r=await fetch(path,{method:body===undefined?'GET':'POST',headers:{'Content-Type':'application/json','X-Auraluna-Token':token},...(body===undefined?{}:{body:JSON.stringify(body)})});let j=await r.json();if(!r.ok)throw Error(r.status===403?'Session expired. Refresh this page to reconnect.':j.error||'Request failed');return j}
 let last='';
 async function loadLibrary(){try{const j=await api('/library');q('library-status').textContent=j.items.length+' verified saved productions';const rows=j.items.map(t=>{const row=document.createElement('section');row.style.cssText='border-bottom:1px solid #444;padding:16px 0';const h=document.createElement('strong');h.textContent='Deep Sleep Piano · '+fmt(t.seconds);const detail=document.createElement('p');detail.textContent=new Date(t.created*1000).toLocaleString()+' · '+(t.bytes/1e6).toFixed(1)+' MB'+(typeof t.elapsed==='number'?' · Generated in '+fmt(t.elapsed):'');const desc=document.createElement('p');desc.textContent=(t.prompt||'Previously generated music')+' · ID '+t.job;const a=document.createElement('audio');a.controls=true;a.preload='none';a.src='/audio/'+t.job;const b=document.createElement('a');b.href=a.src;b.download='auraluna-'+t.job+'.m4a';b.textContent='Download music';row.append(h,detail,desc,a,b);return row});q('library').replaceChildren(...rows)}catch(e){q('library-status').textContent=e.message}}
 q('refresh').onclick=loadLibrary;
 const fmt=n=>{n=Math.max(0,Math.floor(n));return [Math.floor(n/3600),Math.floor(n%3600/60),n%60].map(x=>String(x).padStart(2,'0')).join(':')};
-async function poll(){try{let j=await api('/status');q('s').textContent=j.state+(j.error?' · '+j.error:'')+(j.job?' · ID '+j.job:'');q('g').disabled=['RUNNING','STOPPING'].includes(j.state);q('c').disabled=j.state!=='RUNNING';q('resume').disabled=!j.resumable||!['FAILED','CANCELLED'].includes(j.state);q('l').textContent=j.log||'';q('profile').textContent=j.profile?'Applied profile: '+j.profile.bpm+' BPM · '+j.profile.touch+' touch · noise reduction: '+j.profile.denoise+' · reverb: '+j.profile.reverb+' · '+j.profile.brief:'';q('timing').textContent='Elapsed: '+(j.elapsed==null?'—':fmt(j.elapsed))+(j.totalSections?' · Sections: '+j.completedSections+'/'+j.totalSections:'')+(j.remaining!=null?' · Estimated composition remaining: '+fmt(j.remaining):j.state==='RUNNING'?(j.totalSections&&j.completedSections===j.totalSections?' · Mastering and export':' · Estimating from completed sections…'):'');q('progress').value=j.state==='COMPLETE'?100:j.totalSections?Math.min(99,100*j.completedSections/j.totalSections):0;if(j.state==='COMPLETE'&&last!==j.job){last=j.job;let a=document.createElement('audio');a.controls=true;a.src='/audio/'+j.job;let b=document.createElement('a');b.href=a.src;b.download='auraluna-'+j.job+'.m4a';b.textContent='Download music';q('o').replaceChildren(a,b);await loadLibrary();}}catch(e){q('s').textContent=e.message}}
+async function poll(){try{let j=await api('/status');q('s').textContent=j.state+(j.error?' · '+j.error:'')+(j.job?' · ID '+j.job:'');q('g').disabled=['RUNNING','STOPPING'].includes(j.state);q('c').disabled=j.state!=='RUNNING';q('resume').disabled=!j.resumable||!['FAILED','CANCELLED'].includes(j.state);q('l').textContent=j.log||'';q('profile').textContent=j.profile?'Applied profile: '+j.profile.bpm+' BPM · '+j.profile.touch+' touch · noise reduction: '+j.profile.denoise+' · reverb: '+j.profile.reverb+' · '+j.profile.brief:'';q('timing').textContent='Elapsed: '+(j.elapsed==null?'—':fmt(j.elapsed))+(j.phase?' · '+j.phase:'')+(j.totalSections?' · '+j.completedSections+'/'+j.totalSections:'');q('progress').value=j.state==='COMPLETE'?100:(j.progress||0);if(j.state==='COMPLETE'&&last!==j.job){last=j.job;let a=document.createElement('audio');a.controls=true;a.src='/audio/'+j.job;let b=document.createElement('a');b.href=a.src;b.download='auraluna-'+j.job+'.m4a';b.textContent='Download music';q('o').replaceChildren(a,b);await loadLibrary();}}catch(e){q('s').textContent=e.message}}
 q('g').onclick=async()=>{q('g').disabled=true;try{await api('/generate',{prompt:q('p').value,seconds:Number(q('d').value),denoise:q('nr').value,reverb:q('rv').value,touch:q('touch').value});q('o').replaceChildren();await poll()}catch(e){q('s').textContent=e.message;q('g').disabled=false}};
 q('resume').onclick=async()=>{q('resume').disabled=true;try{await api('/resume',{});await poll()}catch(e){q('s').textContent=e.message}};
 q('c').onclick=async()=>{try{await api('/stop',{});await poll()}catch(e){q('s').textContent=e.message}};
@@ -167,11 +186,7 @@ class Handler(BaseHTTPRequestHandler):
                     with log.open("rb") as f:f.seek(max(0,log.stat().st_size-6000));result["log"]=f.read().decode(errors="replace")
             if "started" in result:
                 result["elapsed"]=round(max(0,result.get("finished",time.monotonic())-result["started"]),1)
-                saved=section_progress(log)
-                if saved:
-                    completed,total=saved
-                    result.update(completedSections=completed,totalSections=total)
-                    if result["state"]=="RUNNING" and 0<completed<total:result["remaining"]=round(result["elapsed"]*(total-completed)/completed)
+                result.update(production_progress(log))
             return self.send_json(result)
         self.send_json({"error":"Not found"},404)
     def do_POST(self):
