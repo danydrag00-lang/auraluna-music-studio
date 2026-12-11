@@ -58,12 +58,17 @@ jobs:
               print('Shape discovery: PASS (not a capacity reservation)')
               stage='inspect compute quota'
               limits=oci.limits.LimitsClient(cfg,timeout=(10,30))
-              for resource in ('standard-a1-core-count','standard-a1-memory-count'):
-                  try:
-                      avail=limits.get_resource_availability('compute',resource,cfg['tenancy']).data
-                      print(resource+': available '+str(avail.available))
-                  except oci.exceptions.ServiceError as exc:
-                      print(resource+': quota not confirmed (HTTP '+str(exc.status)+')')
+              eligible=0
+              for i,ad in enumerate(domains,1):
+                  values={}
+                  for resource in ('standard-a1-core-count','standard-a1-memory-count'):
+                      avail=limits.get_resource_availability('compute',resource,cfg['tenancy'],availability_domain=ad.name).data
+                      values[resource]=avail.available
+                  print('AD '+str(i)+': '+str(values['standard-a1-core-count'])+' OCPUs / '+str(values['standard-a1-memory-count'])+' GB available')
+                  if values['standard-a1-core-count']>=2 and values['standard-a1-memory-count']>=12:
+                      eligible+=1
+              if not eligible: sys.exit('No domain has sufficient quota for the proposed server.')
+              print('Quota discovery: PASS; '+str(eligible)+' eligible domains (capacity and billing not confirmed)')
               print('Free allowance design ceiling: 2 OCPUs / 12 GB total, subject to tenancy usage and billing verification.')
               print('READ ONLY: no instance, disk, network, subscription or billing change performed.')
           except oci.exceptions.ServiceError as exc:
