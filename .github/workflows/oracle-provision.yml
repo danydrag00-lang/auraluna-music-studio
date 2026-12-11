@@ -1,0 +1,92 @@
+name: Provision Auraluna Oracle server
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/oracle-provision.yml']
+permissions:
+  contents: read
+concurrency:
+  group: oracle-provision
+  cancel-in-progress: false
+jobs:
+  provision:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - run: python -m pip install --disable-pip-version-check oci==2.194.0
+      - name: Verify allowances and provision isolated ARM server
+        env:
+          OCI_USER: ${{ secrets.OCI_USER_OCID }}
+          OCI_TENANCY: ${{ secrets.OCI_TENANCY_OCID }}
+          OCI_FP: ${{ secrets.OCI_FINGERPRINT }}
+          OCI_REGION: ${{ secrets.OCI_REGION }}
+          OCI_KEY: ${{ secrets.OCI_PRIVATE_KEY }}
+        run: |
+          python - <<'PY'
+          import os,sys,oci,uuid,base64
+          c=dict(user=os.environ['OCI_USER'].strip(),tenancy=os.environ['OCI_TENANCY'].strip(),fingerprint=os.environ['OCI_FP'].strip(),region=os.environ['OCI_REGION'].strip(),key_content=os.environ['OCI_KEY'].strip())
+          oci.config.validate_config(c)
+          root=c['tenancy']
+          assert c['region']=='uk-london-1'
+          ident=oci.identity.IdentityClient(c)
+          comp=oci.core.ComputeClient(c)
+          net=oci.core.VirtualNetworkClient(c)
+          storage=oci.core.BlockstorageClient(c)
+          limits=oci.limits.LimitsClient(c)
+          M=oci.core.models
+          def all(fn,*a,**kw):return oci.pagination.list_call_get_all_results(fn,*a,**kw).data
+          regions=all(ident.list_region_subscriptions,root)
+          assert any(x.is_home_region and x.region_name==c['region'] for x in regions), 'Home region not verified'
+          # Inventory all accessible compartments; fail closed if inventory cannot be read.
+          compartments=[root]+[x.id for x in all(ident.list_compartments,root,compartment_id_in_subtree=True,access_level='ANY') if x.lifecycle_state=='ACTIVE']
+          domains=all(ident.list_availability_domains,root)
+          instances=[x for k in compartments for x in all(comp.list_instances,k) if x.lifecycle_state!='TERMINATED']
+          existing=[x for x in instances if x.display_name=='auraluna-production']
+          if existing:
+              assert len(existing)==1 and existing[0].shape=='VM.Standard.A1.Flex' and existing[0].shape_config.ocpus==2 and existing[0].shape_config.memory_in_gbs==12, 'Existing instance differs; no changes'
+              print('Existing Auraluna instance:',existing[0].lifecycle_state)
+              sys.exit(0)
+          assert not any(x.shape=='VM.Standard.A1.Flex' for x in instances),'Existing A1 usage: refusing to allocate extra cores'
+          assert all(x.shape=='VM.Standard.E2.1.Micro' for x in instances),'Other compute usage detected; refusing to provision'
+          total=0
+          for k in compartments:
+              total+=sum(x.size_in_gbs for x in all(storage.list_volumes,k) if x.lifecycle_state!='TERMINATED')
+              for ad in domains:
+                  total+=sum(x.size_in_gbs for x in all(storage.list_boot_volumes,ad.name,k) if x.lifecycle_state!='TERMINATED')
+          assert total+50<=200,'Storage free allowance would be exceeded'
+          print('Inventory passed; existing block storage GB:',total)
+          images=all(comp.list_images,root,shape='VM.Standard.A1.Flex',operating_system='Canonical Ubuntu',operating_system_version='24.04',lifecycle_state='AVAILABLE')
+          images=[x for x in images if 'aarch64' in x.display_name.lower() and 'minimal' not in x.display_name.lower()]
+          assert images,'No matching platform ARM Ubuntu image'
+          image=max(images,key=lambda x:x.time_created)
+          # Dedicated network with no public inbound rules; no paid NAT/LB.
+          vcns=[x for x in all(net.list_vcns,root) if x.display_name=='auraluna-private-network' and x.lifecycle_state!='TERMINATED']
+          assert len(vcns)<=1
+          v=vcns[0] if vcns else net.create_vcn(M.CreateVcnDetails(compartment_id=root,display_name='auraluna-private-network',cidr_blocks=['10.74.0.0/16'],dns_label='auraluna')).data
+          v=oci.wait_until(net,net.get_vcn(v.id),'lifecycle_state','AVAILABLE',max_wait_seconds=90).data
+          # No internet gateway or public address yet: server is intentionally isolated.
+          sl=net.get_security_list(v.default_security_list_id).data
+          net.update_security_list(sl.id,M.UpdateSecurityListDetails(ingress_security_rules=[],egress_security_rules=[]))
+          subs=[x for x in all(net.list_subnets,root,vcn_id=v.id) if x.display_name=='auraluna-private-subnet' and x.lifecycle_state!='TERMINATED']
+          assert len(subs)<=1
+          sub=subs[0] if subs else net.create_subnet(M.CreateSubnetDetails(compartment_id=root,vcn_id=v.id,cidr_block='10.74.1.0/24',display_name='auraluna-private-subnet',prohibit_public_ip_on_vnic=True,security_list_ids=[sl.id],dns_label='studio')).data
+          sub=oci.wait_until(net,net.get_subnet(sub.id),'lifecycle_state','AVAILABLE',max_wait_seconds=90).data
+          assert sub.prohibit_public_ip_on_vnic
+          for ad in domains:
+              if not any(x.shape=='VM.Standard.A1.Flex' for x in all(comp.list_shapes,root,availability_domain=ad.name)):continue
+              if any(limits.get_resource_availability('compute',key,root,availability_domain=ad.name).data.available<need for key,need in [('standard-a1-core-count',2),('standard-a1-memory-count',12)]):continue
+              try:
+                  result=comp.launch_instance(M.LaunchInstanceDetails(compartment_id=root,availability_domain=ad.name,display_name='auraluna-production',shape='VM.Standard.A1.Flex',shape_config=M.LaunchInstanceShapeConfigDetails(ocpus=2,memory_in_gbs=12),source_details=M.InstanceSourceViaImageDetails(image_id=image.id,boot_volume_size_in_gbs=50,boot_volume_vpus_per_gb=10),create_vnic_details=M.CreateVnicDetails(subnet_id=sub.id,assign_public_ip=False),freeform_tags={'project':'auraluna','cost-policy':'always-free-only'}),opc_retry_token=str(uuid.uuid4()),retry_strategy=oci.retry.NoneRetryStrategy()).data
+              except oci.exceptions.ServiceError as e:
+                  if e.status in (400,409,500,503) and ('capacity' in e.message.lower() or 'out of host' in e.message.lower()):
+                      print('No physical capacity in this domain; trying next')
+                      continue
+                  print('Launch rejected:',e.status,e.code)
+                  raise SystemExit(1)
+              print('Server launch accepted:',result.lifecycle_state)
+              result=oci.wait_until(comp,comp.get_instance(result.id),'lifecycle_state','RUNNING',max_wait_seconds=360).data
+              print('Auraluna server RUNNING: 2 OCPU / 12 GB / 50 GB, private network only')
+              break
+          else:sys.exit('No eligible physical server capacity; no paid fallback')
+          PY
