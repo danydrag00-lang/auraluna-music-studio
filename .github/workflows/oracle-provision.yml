@@ -44,7 +44,7 @@ jobs:
           instances=[x for k in compartments for x in paginated(comp.list_instances,k) if x.lifecycle_state!='TERMINATED']
           existing=[x for x in instances if x.display_name=='auraluna-production']
           if existing:
-              assert len(existing)==1 and existing[0].shape=='VM.Standard.A1.Flex' and existing[0].shape_config.ocpus==2 and existing[0].shape_config.memory_in_gbs==12, 'Existing instance differs; no changes'
+              assert len(existing)==1 and existing[0].shape=='VM.Standard.A1.Flex' and (existing[0].shape_config.ocpus, existing[0].shape_config.memory_in_gbs) in [(1,6),(2,12)], 'Existing instance differs; no changes'
               print('Existing Auraluna instance:',existing[0].lifecycle_state)
               sys.exit(0)
           assert not any(x.shape=='VM.Standard.A1.Flex' for x in instances),'Existing A1 usage: refusing to allocate extra cores'
@@ -75,9 +75,9 @@ jobs:
           assert sub.prohibit_public_ip_on_vnic
           for ad in domains:
               if not any(x.shape=='VM.Standard.A1.Flex' for x in paginated(comp.list_shapes,root,availability_domain=ad.name)):continue
-              if any(limits.get_resource_availability('compute',key,root,availability_domain=ad.name).data.available<need for key,need in [('standard-a1-core-count',2),('standard-a1-memory-count',12)]):continue
+              if any(limits.get_resource_availability('compute',key,root,availability_domain=ad.name).data.available<need for key,need in [('standard-a1-core-count',1),('standard-a1-memory-count',6)]):continue
               try:
-                  result=comp.launch_instance(M.LaunchInstanceDetails(compartment_id=root,availability_domain=ad.name,display_name='auraluna-production',shape='VM.Standard.A1.Flex',shape_config=M.LaunchInstanceShapeConfigDetails(ocpus=2,memory_in_gbs=12),source_details=M.InstanceSourceViaImageDetails(image_id=image.id,boot_volume_size_in_gbs=50,boot_volume_vpus_per_gb=10),create_vnic_details=M.CreateVnicDetails(subnet_id=sub.id,assign_public_ip=False),freeform_tags={'project':'auraluna','cost-policy':'always-free-only'}),opc_retry_token=str(uuid.uuid4()),retry_strategy=oci.retry.NoneRetryStrategy()).data
+                  result=comp.launch_instance(M.LaunchInstanceDetails(compartment_id=root,availability_domain=ad.name,display_name='auraluna-production',shape='VM.Standard.A1.Flex',shape_config=M.LaunchInstanceShapeConfigDetails(ocpus=1,memory_in_gbs=6),source_details=M.InstanceSourceViaImageDetails(image_id=image.id,boot_volume_size_in_gbs=50,boot_volume_vpus_per_gb=10),create_vnic_details=M.CreateVnicDetails(subnet_id=sub.id,assign_public_ip=False),freeform_tags={'project':'auraluna','cost-policy':'always-free-only'}),opc_retry_token=str(uuid.uuid4()),retry_strategy=oci.retry.NoneRetryStrategy()).data
               except oci.exceptions.ServiceError as e:
                   if e.status in (400,409,500,503) and ('capacity' in e.message.lower() or 'out of host' in e.message.lower()):
                       print('No physical capacity in this domain; trying next')
@@ -86,7 +86,7 @@ jobs:
                   raise SystemExit(1)
               print('Server launch accepted:',result.lifecycle_state)
               result=oci.wait_until(comp,comp.get_instance(result.id),'lifecycle_state','RUNNING',max_wait_seconds=360).data
-              print('Auraluna server RUNNING: 2 OCPU / 12 GB / 50 GB, private network only')
+              print('Auraluna server RUNNING: 1 OCPU / 6 GB / 50 GB, private network only')
               break
           else:sys.exit('No eligible physical server capacity; no paid fallback')
           PY
