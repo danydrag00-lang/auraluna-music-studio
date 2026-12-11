@@ -1,0 +1,73 @@
+name: Oracle Always Free connection
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/oracle-connection.yml'
+permissions:
+  contents: read
+concurrency:
+  group: oracle-readonly
+  cancel-in-progress: false
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: Install Oracle SDK
+        run: python -m pip install --disable-pip-version-check 'oci==2.194.0'
+      - name: Authenticate and inspect free compute (read only)
+        env:
+          OCI_USER_OCID: ${{ secrets.OCI_USER_OCID }}
+          OCI_TENANCY_OCID: ${{ secrets.OCI_TENANCY_OCID }}
+          OCI_FINGERPRINT: ${{ secrets.OCI_FINGERPRINT }}
+          OCI_REGION: ${{ secrets.OCI_REGION }}
+          OCI_PRIVATE_KEY: ${{ secrets.OCI_PRIVATE_KEY }}
+        shell: bash
+        run: |
+          python - <<'PY'
+          import os, sys, oci
+          names = ['OCI_USER_OCID','OCI_TENANCY_OCID','OCI_FINGERPRINT','OCI_REGION','OCI_PRIVATE_KEY']
+          missing = [n for n in names if not os.environ.get(n,'').strip()]
+          if missing:
+              sys.exit('Missing GitHub secrets: '+', '.join(missing))
+          if os.environ['OCI_REGION'].strip() != 'uk-london-1':
+              sys.exit('Region differs from intended London home region; no changes made.')
+          cfg = dict(user=os.environ[names[0]].strip(),tenancy=os.environ[names[1]].strip(),fingerprint=os.environ[names[2]].strip(),region=os.environ[names[3]].strip(),key_content=os.environ[names[4]].strip())
+          stage = 'validate credentials'
+          try:
+              oci.config.validate_config(cfg)
+              identity=oci.identity.IdentityClient(cfg,timeout=(10,30))
+              stage='authenticate and verify home region'
+              subs=identity.list_region_subscriptions(cfg['tenancy']).data
+              print('Authentication: PASS')
+              home=next((s for s in subs if s.is_home_region),None)
+              if not home or home.region_name != cfg['region']:
+                  sys.exit('London is not confirmed as home region. Provisioning blocked.')
+              print('Home region: London confirmed')
+              stage='list availability domains and compute shapes'
+              domains=identity.list_availability_domains(cfg['tenancy']).data
+              compute=oci.core.ComputeClient(cfg,timeout=(10,30))
+              count=0
+              for ad in domains:
+                  shapes=oci.pagination.list_call_get_all_results(compute.list_shapes,cfg['tenancy'],availability_domain=ad.name).data
+                  count+=int(any(s.shape=='VM.Standard.A1.Flex' for s in shapes))
+              print('A1 shape listed in '+str(count)+' of '+str(len(domains))+' availability domains')
+              if not count: sys.exit('A1 shape not listed; no paid fallback.')
+              print('Shape discovery: PASS (not a capacity reservation)')
+              stage='inspect compute quota'
+              limits=oci.limits.LimitsClient(cfg,timeout=(10,30))
+              for resource in ('standard-a1-core-count','standard-a1-memory-count'):
+                  try:
+                      avail=limits.get_resource_availability('compute',resource,cfg['tenancy']).data
+                      print(resource+': available '+str(avail.available))
+                  except oci.exceptions.ServiceError as exc:
+                      print(resource+': quota not confirmed (HTTP '+str(exc.status)+')')
+              print('Free allowance design ceiling: 2 OCPUs / 12 GB total, subject to tenancy usage and billing verification.')
+              print('READ ONLY: no instance, disk, network, subscription or billing change performed.')
+          except oci.exceptions.ServiceError as exc:
+              sys.exit(stage+': FAILED (HTTP '+str(exc.status)+', '+str(exc.code)+')')
+          except Exception as exc:
+              sys.exit(stage+': FAILED ('+type(exc).__name__+')')
+          PY
