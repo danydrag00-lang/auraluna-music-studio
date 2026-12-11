@@ -208,6 +208,35 @@ def piano_note_review(notes):
             "longest_identical_voicing_run":run(shapes),"hard_reject":bool(reasons),"concerns":reasons,
             "scope":"symbolic piano-note diagnostics; not learned musical understanding"}
 
+def local_sleep_flow(notes):
+    """Detect local stalls and abrupt changes, not just whole-piece averages."""
+    groups=[]
+    for n in sorted(notes,key=lambda n:(n.start,n.pitch)):
+        if not groups or n.start-groups[-1][0].start>.08:groups.append([])
+        groups[-1].append(n)
+    top=[max(n.pitch for n in g) for g in groups]
+    shapes=[tuple(sorted({n.pitch for n in g})) for g in groups]
+    velocity=[statistics.mean(n.velocity for n in g) for g in groups]
+    stalls=[];loops=[];jumps=[]
+    for i in range(len(groups)):
+        # Allow normal motifs and repeated bass; reject consecutive exact
+        # upper-note or full-voicing stalls lasting at least two seconds.
+        if i+5<len(groups) and groups[i+5][0].start-groups[i][0].start>=2:
+            if len(set(top[i:i+6]))==1 or len(set(shapes[i:i+6]))==1:
+                stalls.append(round(groups[i][0].start,2))
+        for k in (2,3,4):
+            if i+3*k<=len(groups) and len(set(shapes[i:i+k]))>1 and shapes[i:i+k]==shapes[i+k:i+2*k]==shapes[i+2*k:i+3*k] and groups[i+3*k-1][0].start-groups[i][0].start>=3:
+                loops.append(round(groups[i][0].start,2));break
+        if i>=3 and i+3<=len(groups):
+            before=statistics.median(top[i-3:i]);after=statistics.median(top[i:i+3])
+            dv=abs(statistics.mean(velocity[i-3:i])-statistics.mean(velocity[i:i+3]))
+            if abs(after-before)>15 or dv>22:jumps.append(round(groups[i][0].start,2))
+    concerns=[]
+    if stalls:concerns.append("local stagnant piano phrase")
+    if loops:concerns.append("local repeated exact piano pattern")
+    if jumps:concerns.append("abrupt local register or touch change")
+    return {"stalls":stalls,"loops":loops,"jumps":jumps,"concerns":concerns}
+
 def evaluate(midi, request):
     seconds = float(request["seconds"])
     profile = PROFILES.get(request.get("mood"), PROFILES["luxury_spa"])
@@ -273,6 +302,8 @@ def evaluate(midi, request):
                 if abs(n.pitch-m.pitch) in (1,2,6,13,14):harsh+=d
         if overlap and harsh/overlap>.30:concerns.append("persistent dissonant overlap")
         if seconds-max(n.end for n in notes)>1.5:concerns.append("premature ending")
+    flow=local_sleep_flow(notes) if request.get("mood")=="deep_sleep" and request["programs"]==[0] else None
+    if flow:concerns.extend(flow["concerns"])
     piano_review = piano_note_review(notes) if request["programs"] == [0] else None
     if piano_review: concerns.extend(piano_review["concerns"])
     recurrence = phrase_repetition(tracks, seconds)
@@ -292,7 +323,7 @@ def evaluate(midi, request):
     return {"score":round(score,3),"penalties":penalties,"density":density,
             "mean_velocity":velocity,"coverage":covered/seconds,
             "longest_gap":gap,"instrument_note_counts":counts,"instrument_note_shares":shares,
-            "phrase_repetition":recurrence,"piano_note_review":piano_review,"concerns":concerns,"eligible":not concerns,"artistic_approval":False}
+            "phrase_repetition":recurrence,"piano_note_review":piano_review,"local_sleep_flow":flow,"concerns":concerns,"eligible":not concerns,"artistic_approval":False}
 
 def musical_identity(midi):
     """Duration-weighted key estimate and upper voice, not artistic approval."""
@@ -485,7 +516,7 @@ def produce(request, output, provider, candidates=3, timeout=300):
                 reports.append(report)
                 selection_score=rank_music(report) if advisory_mode(brief) else report["score"]
                 report["selection_score"]=selection_score
-                if not (report.get("piano_note_review") or {}).get("hard_reject") and (report["eligible"] or (advisory_mode(brief) and not report.get("continuity",{}).get("concerns"))) and (winner is None or selection_score>winner[0]):
+                if not (report.get("piano_note_review") or {}).get("hard_reject") and not (report.get("local_sleep_flow") or {}).get("concerns") and (report["eligible"] or (advisory_mode(brief) and not report.get("continuity",{}).get("concerns"))) and (winner is None or selection_score>winner[0]):
                     winner = (selection_score,path,index)
                     # Local fast path only accepts a strong candidate after all existing MIDI gates.
                     if __import__("os").environ.get("AURALUNA_LOCAL_REUSE")=="1" and report["eligible"] and report["score"]>=90:
