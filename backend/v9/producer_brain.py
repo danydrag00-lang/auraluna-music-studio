@@ -250,7 +250,36 @@ def reference_wind_down(notes,seconds):
     hooks=[]
     for k in range(4,9):
         counts=Counter(tuple(melody[i:i+k]) for i in range(len(melody)-k+1))
-        if counts and max(counts.values())>=3:hooks.append(k)
+        if counts and max(counts.values())>=2:hooks.append(k)
+    # d1.docx M1–M8: infer upper-line events; this is a proxy, not voice separation.
+    line=[n for n in tops if n.pitch>=60]
+    pcs=[n.pitch%12 for n in line]
+    pentatonics=[{(root+k)%12 for k in scale} for root in range(12)
+                 for scale in ((0,2,4,7,9),(0,3,5,7,10))]
+    pentatonic=max((sum(p in scale for p in pcs)/len(pcs) for scale in pentatonics),default=0.) if pcs else 0.
+    phrases=[]
+    for n in line:
+        if not phrases or n.start-phrases[-1][-1].end>=2.0:phrases.append([])
+        phrases[-1].append(n)
+    intervals=[b.pitch-a.pitch for phrase in phrases for a,b in zip(phrase,phrase[1:])]
+    small=sum(0<abs(d)<=4 for d in intervals)/max(1,len(intervals))
+    large=sum(abs(d)>5 for d in intervals)
+    falling=[];ranges=[];turns=[];lengths=[];rests=[]
+    for phrase in phrases:
+        if len(phrase)<3:continue
+        pitches=[n.pitch for n in phrase]
+        directions=[1 if b>a else -1 for a,b in zip(pitches,pitches[1:]) if a!=b]
+        falling.append(pitches[-1]<=pitches[0]-3 and pitches.index(max(pitches))<max(1,math.ceil(len(pitches)/3)))
+        ranges.append(max(pitches)-min(pitches))
+        turns.append(sum(a!=b for a,b in zip(directions,directions[1:])))
+        lengths.append(phrase[-1].end-phrase[0].start)
+    rests=[b[0].start-a[-1].end for a,b in zip(phrases,phrases[1:])]
+    melody_penalty=10*(1-pentatonic)+8*max(0,.8-small)+min(15,3*large)
+    if falling:melody_penalty+=4*(1-sum(falling)/len(falling))+min(8,sum(max(0,x-9) for x in ranges))+min(6,sum(max(0,x-1) for x in turns))
+    melody_review={"pentatonic_fit":pentatonic,"step_or_third_fraction":small,"leaps_above_fourth":large,
+                   "phrase_ranges_semitones":ranges,"phrase_direction_changes":turns,"falling_phrase_fraction":sum(falling)/len(falling) if falling else None,
+                   "phrase_seconds":lengths,"melody_rest_seconds":rests,"penalty":melody_penalty,
+                   "scope":"Upper-line proxy; phrase segmentation is heuristic"}
     rate=len(groups)/max(seconds,.01)
     mid=sum(60<=p<=72 for p in melody)/max(1,len(melody))
     high=sum(n.pitch>=84 for n in notes)/max(1,len(notes))
@@ -260,8 +289,8 @@ def reference_wind_down(notes,seconds):
         for m in bass[i+1:]:
             if abs(n.pitch-m.pitch) in (1,2,3,4,5,6) and min(n.end,m.end)-max(n.start,m.start)>.2:muddy+=1
     short=sum(n.end-n.start<.22 for n in notes)/max(1,len(notes))
-    penalty=8*max(0,rate-2)+4*max(0,1-rate)+8*(1-mid)+12*high+min(8,muddy)+8*short+min(12,3*len(hooks))
-    return {"onsets_per_second":rate,"middle_melody_fraction":mid,"high_register_fraction":high,"short_note_fraction":short,"low_close_interval_pairs":muddy,"repeated_hook_lengths":hooks,"penalty":penalty,"scope":"Wind-down MIDI proxies from supplied references; not sleep efficacy or earworm detection"}
+    penalty=melody_penalty+8*max(0,rate-2)+4*max(0,1-rate)+8*(1-mid)+12*high+min(8,muddy)+8*short+min(12,3*len(hooks))
+    return {"onsets_per_second":rate,"middle_melody_fraction":mid,"high_register_fraction":high,"short_note_fraction":short,"low_close_interval_pairs":muddy,"repeated_hook_lengths":hooks,"melody_rules":melody_review,"penalty":penalty,"scope":"Wind-down MIDI proxies from supplied references; not sleep efficacy or earworm detection"}
 
 def evaluate(midi, request):
     seconds = float(request["seconds"])
