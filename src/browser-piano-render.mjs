@@ -12,16 +12,20 @@ export async function importPiano(files){
  const {m,f}=manifests[0];
  if(m.license!=="CC0-1.0"||!Array.isArray(m.samples))throw Error("Invalid bank licence or manifest");
  const prefix=f.webkitRelativePath.slice(0,-f.name.length), byPath=new Map(paths.map(x=>[x.webkitRelativePath,x]));
+ return validateBank(m,r=>{const f=byPath.get(prefix+r.path);if(!f)throw Error("Missing recording "+r.path);return f;});
+}
+export function validateBank(m,resolveFile=()=>null){
+ if(m?.bank!=="steinway_b"||m.license!=="CC0-1.0"||!Array.isArray(m.samples))throw Error("Invalid bank manifest");
  const seen=new Set();
  const rows=m.samples.map(r=>{
   if(!/^[a-f0-9]{64}$/.test(r.id)||r.path!==r.id+".wav"||seen.has(r.id)||r.instrument!=="steinway_b"||r.license!=="CC0-1.0"||r.pitch_verified!==true||r.technical_verified!==true||r.articulation!=="NoSus"||!Number.isInteger(r.midi)||r.midi<21||r.midi>108||!Number.isFinite(r.measured_midi)||Math.abs(r.measured_midi-r.midi)>.45||typeof r.dynamic_label!=="string"||!Number.isFinite(dynamic(r)))throw Error("Unverified sample manifest entry");
-  seen.add(r.id);const file=byPath.get(prefix+r.path);if(!file)throw Error("Missing recording "+r.path);
+  seen.add(r.id);const file=resolveFile(r);
   return {...r,file};
  });
  if(new Set(rows.map(r=>r.midi)).size<3)throw Error("Insufficient pitch coverage");
  return rows;
 }
-export async function renderPiano(checkpoint,score,options,rows,onProgress=()=>{}){
+export async function renderPiano(checkpoint,score,options,rows,onProgress=()=>{},loadRecording=async r=>r.file){
  const notes=performSoftPiano(checkpoint,score,options);
  const rate=44100,ctx=new OfflineAudioContext(2,Math.ceil(options.seconds*rate),rate),cache=new Map();
  const master=ctx.createGain(),hp=ctx.createBiquadFilter(),shelf=ctx.createBiquadFilter();
@@ -34,7 +38,7 @@ export async function renderPiano(checkpoint,score,options,rows,onProgress=()=>{
   const n=notes[i],pool=rows.filter(r=>Math.abs(r.midi-n.pitch)<=3).sort((a,b)=>Math.abs(a.midi-n.pitch)-Math.abs(b.midi-n.pitch)||Math.abs(dynamic(a)-n.velocity)-Math.abs(dynamic(b)-n.velocity)||Number(a.id===last)-Number(b.id===last));
   const r=pool[0];if(!r)throw Error("No verified recording near MIDI "+n.pitch);last=r.id;
   if(!cache.has(r.id)){
-   const bytes=await r.file.arrayBuffer();
+   const file=await loadRecording(r);if(!file)throw Error("Recording unavailable");const bytes=await file.arrayBuffer();
    if(hex(await crypto.subtle.digest("SHA-256",bytes))!==r.id)throw Error("Recording checksum mismatch");
    const b=await ctx.decodeAudioData(bytes);
    if(b.numberOfChannels>2||b.duration<.1)throw Error("Invalid recording");
