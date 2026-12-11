@@ -46,10 +46,26 @@ def phrase_repetition(tracks, seconds):
     return {"max_match":best,"lag_seconds":best_lag,
             "method":"quantised program/pitch/onset recurrence"}
 
+def consolidate_piano_keys(midi):
+    """Merge physically simultaneous identical keys, preserving distinct reattacks."""
+    tracks=[t for t in midi.instruments if not t.is_drum and t.program==0]
+    ordered=sorted(((n,t) for t in tracks for n in t.notes),key=lambda pair:(pair[0].start,pair[0].pitch))
+    last={};removed=set()
+    for n,t in ordered:
+        p=last.get(n.pitch)
+        if p is not None and n.start-p.start<=.005 and n.start<p.end:
+            p.end=max(p.end,n.end)
+            p.velocity=max(p.velocity,n.velocity)
+            removed.add(id(n))
+        else:last[n.pitch]=n
+    for t in tracks:t.notes=[n for n in t.notes if id(n) not in removed]
+    return len(removed)
+
 def shape_sleep(midi, request):
     """Edit performance globally, preserving neural notes and chord membership."""
     if request.get("mood") != "deep_sleep" or request["programs"] != [0]:
         return
+    consolidate_piano_keys(midi)
     tracks=[t for t in midi.instruments if not t.is_drum and t.program==0]
     notes=sorted([n for t in tracks for n in t.notes],key=lambda n:(n.start,n.pitch))
     if not notes:return
@@ -71,6 +87,8 @@ def shape_sleep(midi, request):
         n.end=.12+(n.end-first)*scale
         n.pitch+=shift
         n.velocity=max(22,min(65,round((36 if gentle else 39)+.90*(n.velocity-center))))
+    consolidate_piano_keys(midi)
+    notes=sorted([n for t in tracks for n in t.notes],key=lambda n:(n.start,n.pitch))
     # Preserve rolled chords and melodic notes. Only resolve overlapping reattacks
     # on the same key, which cannot be played as separate voices on a piano.
     last={}
@@ -590,6 +608,7 @@ def produce(request, output, provider, candidates=3, timeout=300):
                 else:
                     subprocess.run([sys.executable,str(provider),str(input_path),str(path)],check=True,timeout=timeout)
                 midi = pretty_midi.PrettyMIDI(str(path))
+                merged_keys=consolidate_piano_keys(midi) if brief.get("mood")=="deep_sleep" and brief["programs"]==[0] else 0
                 original_report = evaluate(midi, brief)
                 recovered=compact_sleep_phrase(midi,brief) if brief.get("mood")=="deep_sleep" and brief["programs"]==[0] and os.environ.get("AURALUNA_LOCAL_REUSE")=="1" else None
                 if recovered is None:recovered=recover_sleep_phrase(midi,brief)
@@ -614,6 +633,7 @@ def produce(request, output, provider, candidates=3, timeout=300):
                     report["continuity"]=continuity
                     report["concerns"].extend(continuity["concerns"])
                     report["eligible"]=not report["concerns"]
+                report["merged_simultaneous_keys"]=merged_keys
                 report["original_neural_density"] = original_report["density"]
                 report["sleep_performance_edit"] = brief.get("mood") == "deep_sleep" and brief["programs"] == [0]
                 midi.write(str(path))
@@ -639,7 +659,7 @@ def produce(request, output, provider, candidates=3, timeout=300):
                         report["phrase_intention"]=plan
                 report["selection_score"]=selection_score
                 report["score_is_not_approval"]=True
-                if not (report.get("piano_note_review") or {}).get("hard_reject") and not (report.get("local_sleep_flow") or {}).get("concerns") and not (report.get("reference_wind_down") or {}).get("repeated_hook_lengths") and (report["eligible"] or (advisory_mode(brief) and not report.get("continuity",{}).get("concerns"))) and (winner is None or selection_score>winner[0]):
+                if not (report.get("piano_note_review") or {}).get("hard_reject") and not (report.get("local_sleep_flow") or {}).get("concerns") and not (report.get("reference_wind_down") or {}).get("repeated_hook_lengths") and not (brief.get("mood")=="deep_sleep" and brief["programs"]==[0] and report["density"]>3.5) and (report["eligible"] or (advisory_mode(brief) and not report.get("continuity",{}).get("concerns"))) and (winner is None or selection_score>winner[0]):
                     winner = (selection_score,path,index)
                     # Local fast path only accepts a strong candidate after all existing MIDI gates.
                     if __import__("os").environ.get("AURALUNA_LOCAL_REUSE")=="1" and report["eligible"] and report["score"]>=90 and not brief.get("compare_candidates"):
