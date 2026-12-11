@@ -126,6 +126,26 @@ class Regression(unittest.TestCase):
         self.assertTrue(all(0<=n.start<n.end<=30 for n in notes))
         self.assertTrue(all(abs((notes[i].start-notes[0].start)-(before[i][1]-before[0][1])*(notes[-1].start-notes[0].start)/28)<1e-6 for i in range(len(notes))))
         self.assertTrue(evaluate(midi,req)["eligible"])
+class MusicalFlowRegression(unittest.TestCase):
+    def notes(self,pitches,velocities=None):
+        return [NS(pitch=p,start=i*.7,end=i*.7+.6,velocity=velocities[i] if velocities else 35) for i,p in enumerate(pitches)]
+    def test_local_stall_rejected(self):
+        from producer_brain import local_sleep_flow
+        result=local_sleep_flow(self.notes([60,62,64]+[65]*7+[67,64,62]))
+        self.assertIn("local stagnant piano phrase",result["concerns"])
+    def test_exact_pattern_rejected(self):
+        from producer_brain import local_sleep_flow
+        result=local_sleep_flow(self.notes([60,64,67]*4))
+        self.assertIn("local repeated exact piano pattern",result["concerns"])
+    def test_register_change_rejected(self):
+        from producer_brain import local_sleep_flow
+        result=local_sleep_flow(self.notes([48,50,52,76,79,81]))
+        self.assertIn("abrupt local register or touch change",result["concerns"])
+    def test_developing_phrase_accepted(self):
+        from producer_brain import local_sleep_flow
+        result=local_sleep_flow(self.notes([60,64,67,65,62,64,69,67,64,62,60,57],[30,35,39,34,28,33,41,37,32,28,35,30]))
+        self.assertEqual(result["concerns"],[])
+
 class StudioRegression(unittest.TestCase):
     def test_soft_prompt(self):
         from local_studio import compile_prompt
