@@ -237,6 +237,31 @@ def local_sleep_flow(notes):
     if jumps:concerns.append("abrupt local register or touch change")
     return {"stalls":stalls,"loops":loops,"jumps":jumps,"concerns":concerns}
 
+def reference_wind_down(notes,seconds):
+    """Reference-based wind-down diagnostics, not a clinical or learned model."""
+    groups=[]
+    for n in sorted(notes,key=lambda n:(n.start,n.pitch)):
+        if not groups or n.start-groups[-1][0].start>.08:groups.append([])
+        groups[-1].append(n)
+    tops=[max(g,key=lambda n:n.pitch) for g in groups]
+    melody=[n.pitch for n in tops if n.pitch>=48]
+    from collections import Counter
+    hooks=[]
+    for k in range(4,9):
+        counts=Counter(tuple(melody[i:i+k]) for i in range(len(melody)-k+1))
+        if counts and max(counts.values())>=3:hooks.append(k)
+    rate=len(groups)/max(seconds,.01)
+    mid=sum(60<=p<=72 for p in melody)/max(1,len(melody))
+    high=sum(n.pitch>=84 for n in notes)/max(1,len(notes))
+    bass=[n for n in notes if n.pitch<48]
+    muddy=0
+    for i,n in enumerate(bass):
+        for m in bass[i+1:]:
+            if abs(n.pitch-m.pitch) in (1,2,3,4,5,6) and min(n.end,m.end)-max(n.start,m.start)>.2:muddy+=1
+    short=sum(n.end-n.start<.22 for n in notes)/max(1,len(notes))
+    penalty=8*max(0,rate-2)+4*max(0,1-rate)+8*(1-mid)+12*high+min(8,muddy)+8*short+min(12,3*len(hooks))
+    return {"onsets_per_second":rate,"middle_melody_fraction":mid,"high_register_fraction":high,"short_note_fraction":short,"low_close_interval_pairs":muddy,"repeated_hook_lengths":hooks,"penalty":penalty,"scope":"Wind-down MIDI proxies from supplied references; not sleep efficacy or earworm detection"}
+
 def evaluate(midi, request):
     seconds = float(request["seconds"])
     profile = PROFILES.get(request.get("mood"), PROFILES["luxury_spa"])
@@ -523,8 +548,12 @@ def produce(request, output, provider, candidates=3, timeout=300):
                     preference_penalty=abs(report["mean_velocity"]-34)*.20+max(0,5-spread)*.65+max(0,spread-13)*.40
                     selection_score-=preference_penalty
                     report["quiet_expression_preference"]={"velocity_spread":spread,"penalty":preference_penalty,"scope":"provisional user-guided MIDI preference"}
+                if brief.get("mood")=="deep_sleep" and brief["programs"]==[0]:
+                    ref=reference_wind_down(notes,float(brief["seconds"]))
+                    selection_score-=ref["penalty"]
+                    report["reference_wind_down"]=ref
                 report["selection_score"]=selection_score
-                if not (report.get("piano_note_review") or {}).get("hard_reject") and not (report.get("local_sleep_flow") or {}).get("concerns") and (report["eligible"] or (advisory_mode(brief) and not report.get("continuity",{}).get("concerns"))) and (winner is None or selection_score>winner[0]):
+                if not (report.get("piano_note_review") or {}).get("hard_reject") and not (report.get("local_sleep_flow") or {}).get("concerns") and not (report.get("reference_wind_down") or {}).get("repeated_hook_lengths") and (report["eligible"] or (advisory_mode(brief) and not report.get("continuity",{}).get("concerns"))) and (winner is None or selection_score>winner[0]):
                     winner = (selection_score,path,index)
                     # Local fast path only accepts a strong candidate after all existing MIDI gates.
                     if __import__("os").environ.get("AURALUNA_LOCAL_REUSE")=="1" and report["eligible"] and report["score"]>=90 and not brief.get("compare_candidates"):
