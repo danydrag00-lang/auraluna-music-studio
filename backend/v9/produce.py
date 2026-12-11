@@ -64,7 +64,7 @@ def seed_for(*parts):return int(hashlib.sha256(":".join(map(str,(creative_seed,*
 if not job_id.isalnum():p.error("Job ID must be alphanumeric")
 job=ROOT/"jobs"/job_id; job.mkdir(parents=True,exist_ok=True)
 manifest=job/"job.json"
-config={"quality_revision":60,"mastering":a.mastering,"seed_variation":a.seed_variation,"seed":creative_seed,"aac_mode":a.aac_mode,"tuning":a.tuning,"nature_layers":a.nature_layers,"composition":a.composition,"engine":a.engine,"preset":a.preset,"seconds":a.seconds,"format":a.format,"variations":a.variations}
+config={"quality_revision":61,"mastering":a.mastering,"seed_variation":a.seed_variation,"seed":creative_seed,"aac_mode":a.aac_mode,"tuning":a.tuning,"nature_layers":a.nature_layers,"composition":a.composition,"engine":a.engine,"preset":a.preset,"seconds":a.seconds,"format":a.format,"variations":a.variations}
 if a.bpm is not None:config['bpm']=a.bpm
 if a.engine=='trained' and a.preset=='deep_sleep':
     config['sleep_effects']={k:os.environ.get('AURALUNA_SLEEP_'+k.upper(),default) for k,default in [('touch','expressive'),('denoise','off'),('reverb','off')]}
@@ -663,7 +663,36 @@ for v in range(1,a.variations+1):
                 accepted=True
                 break
             print(f"Sleep mastering revision {profile_index+1}: decoded {out_lufs:.1f} LUFS, {tp:.1f} dBTP, LRA {out_range:.1f} LU; revising dynamics",flush=True)
-        normalization={"target_lufs":target_lufs,"input_lufs":source_lufs,"input_true_peak_dbtp":source_peak,"input_range_lu":source_range,"applied_gain_db":gain,"pre_encode_true_peak_budget_dbtp":pre_peak,"peak_constrained":gain<(target_lufs-adjusted_lufs)-0.05,"verified_true_peak_dbtp":tp,"limiter_oversampling":4,"encoding_attempts":sum(x["encoding_attempts"] for x in dynamics),"dynamics_revisions":dynamics,"dynamics_gate_passed":accepted}
+        # Last bounded repair: attenuate flagged passages with smooth gain envelopes
+        # on the lossless source, then measure and normalize again before encoding.
+        local_repairs=[]
+        if a.engine=="trained" and a.preset=="deep_sleep" and a.mastering=="sleep" and not accepted:
+            from sleep_audio_review import inspect as review_sleep_master
+            envelopes=[]
+            for repair in range(3):
+                audit=review_sleep_master(temp,SR)
+                rises=[e for e in audit["events"] if e["type"]=="abrupt_level_rise"]
+                if not rises and -30<=out_lufs<=-24 and tp<=true_peak_limit:break
+                for e in rises[:64]:
+                    t=float(e["seconds"]);cut=min(8.,max(2.,float(e["change_db"])-9.))
+                    envelopes.append(f"{cut:.3f}*max(0,min(1,(t-{t-1.5:.3f})/1.5,({t+3:.3f}-t)/2))")
+                if len(envelopes)>192:break
+                local_filter=("volume='pow(10,-min(10,"+"+".join(envelopes)+")/20)':eval=frame") if envelopes else ""
+                # Mild reference-style compression; avoid progressively crushing the decay.
+                base="acompressor=threshold=0.025:ratio=2:attack=40:release=1500:knee=4:detection=rms:link=maximum"
+                if local_filter:base=local_filter+","+base
+                adjusted_lufs,adjusted_peak,_=measure_audio(intermediate,base)
+                gain=min(12.,target_lufs-adjusted_lufs,pre_peak-adjusted_peak+6.)
+                filters=base+f",volume={gain:.6f}dB,aresample=192000,alimiter=limit={10**(pre_peak/20):.8f}:attack=5:release=180:level=false:latency=true,aresample=48000"
+                run(["ffmpeg","-y","-loglevel","error","-i",str(intermediate),"-af",filters,*codec,str(temp)],folder/"export.log")
+                out_lufs,tp,out_range=measure_audio(temp)
+                after=review_sleep_master(temp,SR)
+                local_repairs.append({"attempt":repair+1,"before_rises":rises,"after_events":after["events"],"lufs":out_lufs,"peak_dbtp":tp,"range_lu":out_range})
+                print(f"Local sleep repair {repair+1}: {out_lufs:.1f} LUFS, {len(after['events'])} flags",flush=True)
+                if not after["events"] and -30<=out_lufs<=-24 and tp<=true_peak_limit and out_range<=8:
+                    accepted=True
+                    break
+        normalization={"target_lufs":target_lufs,"input_lufs":source_lufs,"input_true_peak_dbtp":source_peak,"input_range_lu":source_range,"applied_gain_db":gain,"pre_encode_true_peak_budget_dbtp":pre_peak,"peak_constrained":gain<(target_lufs-adjusted_lufs)-0.05,"verified_true_peak_dbtp":tp,"limiter_oversampling":4,"encoding_attempts":sum(x["encoding_attempts"] for x in dynamics),"dynamics_revisions":dynamics,"local_repairs":local_repairs,"dynamics_gate_passed":accepted}
         intermediate.unlink()
     # Verify the encoded audio by decoding it in bounded blocks; never load an hour into RAM.
     decoded_frames=0; decoded_peak=0.0; decoded_energy=0.0; quiet_run=0; longest_quiet=0
