@@ -1,6 +1,9 @@
 name: Deploy Auraluna Worker
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths: [backend/v9/worker.js, .github/workflows/deploy-auraluna-worker.yml]
 permissions:
   contents: read
 concurrency:
@@ -83,5 +86,6 @@ jobs:
           d=json.load(open("/tmp/health.json"))
           assert d.get("version")=="V37-soft-pianist-experimental", "Live Worker version does not match deployment"
           assert d.get("softPianistConfigured") is True
+          assert d.get("browserPrivateAssets") is True
           print("Live soft pianist routing verified; model execution still requires an audio test.")
           PY
