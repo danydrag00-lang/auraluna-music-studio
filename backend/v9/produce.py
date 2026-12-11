@@ -66,6 +66,12 @@ job=ROOT/"jobs"/job_id; job.mkdir(parents=True,exist_ok=True)
 manifest=job/"job.json"
 config={"quality_revision":61,"mastering":a.mastering,"seed_variation":a.seed_variation,"seed":creative_seed,"aac_mode":a.aac_mode,"tuning":a.tuning,"nature_layers":a.nature_layers,"composition":a.composition,"engine":a.engine,"preset":a.preset,"seconds":a.seconds,"format":a.format,"variations":a.variations}
 if a.bpm is not None:config['bpm']=a.bpm
+external_score=job/"chatgpt_score.mid" if os.environ.get("AURALUNA_CHATGPT_SCORE")=="1" else None
+if external_score is not None:
+    if a.engine!="trained" or a.instruments!="steinway_b" or a.preset!="deep_sleep" or not external_score.is_file():
+        p.error("ChatGPT score requires a local uploaded solo piano score")
+    config["composition_source"]="imported_chatgpt_midi"
+    config["score_sha256"]=hashlib.sha256(external_score.read_bytes()).hexdigest()
 if a.engine=='trained' and a.preset=='deep_sleep':
     config['sleep_effects']={k:os.environ.get('AURALUNA_SLEEP_'+k.upper(),default) for k,default in [('touch','expressive'),('denoise','off'),('reverb','off')]}
 # Optional local performer; absent by default to preserve current production.
@@ -227,7 +233,11 @@ for v in range(1,a.variations+1):
     folder=job/f"variation_{v}";folder.mkdir(exist_ok=True)
     if (folder/"completed.json").exists() and (folder/("music."+a.format)).exists():continue
     shared_score=None
-    if a.engine=="trained" and a.preset=="deep_sleep" and instruments=="steinway_b" and a.seconds>120 and os.environ.get("AURALUNA_LOCAL_REUSE")=="1":
+    if external_score is not None:
+        import pretty_midi
+        shared_score=pretty_midi.PrettyMIDI(str(external_score))
+        print("Rendering supplied ChatGPT score; no neural composition or paid API",flush=True)
+    elif a.engine=="trained" and a.preset=="deep_sleep" and instruments=="steinway_b" and a.seconds>120 and os.environ.get("AURALUNA_LOCAL_REUSE")=="1":
         from continuous_score import build_master
         shared_score=build_master(folder,a.seconds,112,{"programs":[0],"bpm":a.bpm or 60,"mood":"deep_sleep"},HERE/"skytnt_provider.py",lambda i,j:seed_for(musical_v,i,j,"continuous")%2**31)
         print("Master score complete; rendering one fixed composition",flush=True)
@@ -274,8 +284,10 @@ for v in range(1,a.variations+1):
                         if shared_score is None and continuous and i>0 and (not context_path.is_file() or not reference_path.is_file()):raise RuntimeError("Missing accepted score context; cannot continue coherently")
                         if shared_score is not None:
                             from continuous_score import render_view
-                            render_view(shared_score,i*(section_seconds-4),section_seconds,midi)
-                            trained_report={"method":"fixed master score render window","artistic_approval":False}
+                            if external_score is not None and count==1:
+                                shutil.copyfile(external_score,midi)
+                            else:render_view(shared_score,i*(section_seconds-4),section_seconds,midi)
+                            trained_report={"method":"imported ChatGPT score" if external_score is not None else "fixed master score render window","artistic_approval":False}
                         else:
                             trained_report=choose_candidate({"continuous_music":continuous,"reference_midi":str(reference_path) if reference_path else None,"previous_midi":str(context_path) if context_path else None,"programs":[PROGRAMS[n] for n in instruments.split(",")],"seconds":section_seconds,"bpm":a.bpm or STYLE_PROFILES[a.preset][0] or 60,"mood":a.preset,"retry":trial,"seed":seed_for(musical_v,i,trial,"trained")%2**31},midi,HERE/"skytnt_provider.py",candidates=1 if local_long else 2,timeout=900)
                         env["AURALUNA_TRAINED_ENSEMBLE"]="1"
@@ -298,7 +310,7 @@ for v in range(1,a.variations+1):
                         print(f"Variation {v}: retrying similar section ({maximum:.2f})",flush=True)
                         env["AURALUNA_MOTIF_SEED"]=str(seed_for(musical_v,i,attempt+1,"motif"))
                         continue
-                    if pianist is not None:
+                    if pianist is not None and external_score is None:
                         from piano_provider import perform
                         performed_midi=midi.with_name("performed.mid")
                         performed_midi.unlink(missing_ok=True)
