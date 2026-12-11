@@ -156,9 +156,24 @@ def compact_sleep_phrase(midi, request):
             report["concerns"].extend(review["concerns"])
             report["eligible"]=not report["concerns"]
         report["phrase_recovery"]={"source_notes":len(notes),"retained_notes":count,"boundary_seconds":boundary,"scope":"Complete onset groups with boundary release and uniform stretching; no invented notes"}
-        if reference_wind_down([n for t in phrase.instruments for n in t.notes],seconds)["repeated_hook_lengths"]:continue
-        if report["eligible"] and report["score"]>=75:return phrase,report
-        if advisory_mode(request) and not (report.get("local_sleep_flow") or {}).get("concerns") and not (report.get("piano_note_review") or {}).get("hard_reject") and not (request.get("continuous_music") and review["concerns"]) and (best is None or rank_music(report)>rank_music(best[1])):best=(phrase,report)
+        phrase_notes=[n for t in phrase.instruments for n in t.notes]
+        ref=reference_wind_down(phrase_notes,seconds)
+        if ref["repeated_hook_lengths"] or report["density"]>3.5:continue
+        if (report.get("local_sleep_flow") or {}).get("concerns") or (report.get("piano_note_review") or {}).get("hard_reject"):continue
+        eligible=report["eligible"] and report["score"]>=75
+        advisory=advisory_mode(request) and not (request.get("continuous_music") and review["concerns"])
+        if not (eligible or advisory):continue
+        # Compare available natural phrases, rather than returning the first
+        # acceptable prefix. Penalise melodic defects without rewriting notes.
+        score=rank_music(report)-ref["penalty"]
+        if request.get("phrase_intention"):
+            worked=worked_line_review(phrase_notes,request["phrase_intention"])
+            score-=worked["penalty"]
+        # Prefer intact performances at natural speed over extreme stretching.
+        score-=3*abs(math.log(max(.01,(seconds-.65)/max(.01,boundary-first))))
+        report["prefix_selection_score"]=score
+        report["prefix_reference_review"]=ref
+        if best is None or score>best[1]["prefix_selection_score"]:best=(phrase,report)
     return best
 
 def recover_sleep_phrase(midi, request):
@@ -666,7 +681,7 @@ def produce(request, output, provider, candidates=3, timeout=300):
                 if not (report.get("piano_note_review") or {}).get("hard_reject") and not (report.get("local_sleep_flow") or {}).get("concerns") and not (report.get("reference_wind_down") or {}).get("repeated_hook_lengths") and not (brief.get("mood")=="deep_sleep" and brief["programs"]==[0] and report["density"]>3.5) and (report["eligible"] or (advisory_mode(brief) and not report.get("continuity",{}).get("concerns"))) and (winner is None or selection_score>winner[0]):
                     winner = (selection_score,path,index)
                     # Local fast path only accepts a strong candidate after all existing MIDI gates.
-                    if __import__("os").environ.get("AURALUNA_LOCAL_REUSE")=="1" and report["eligible"] and report["score"]>=90 and not brief.get("compare_candidates"):
+                    if __import__("os").environ.get("AURALUNA_LOCAL_REUSE")=="1" and report["eligible"] and report["score"]>=90 and not brief.get("compare_candidates") and not (brief.get("mood")=="deep_sleep" and brief["programs"]==[0]):
                         break
             except (ValueError,OSError,RuntimeError,subprocess.SubprocessError) as exc:
                 reports.append({"candidate":index,"seed":brief["seed"],"sampling":brief["sampling"],"error":str(exc)})
