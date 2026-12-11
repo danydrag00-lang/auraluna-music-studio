@@ -515,11 +515,19 @@ def produce(request, output, provider, candidates=3, timeout=300):
                 report.update(candidate=index,seed=brief["seed"],sampling=brief["sampling"])
                 reports.append(report)
                 selection_score=rank_music(report) if advisory_mode(brief) else report["score"]
+                if brief.get("mood")=="deep_sleep" and brief["programs"]==[0]:
+                    # Preference inferred from the user's approved quiet, expressive passage.
+                    # These are symbolic proxies, not audio similarity or learned preferences.
+                    notes=[n for t in midi.instruments if not t.is_drum for n in t.notes]
+                    spread=statistics.pstdev(n.velocity for n in notes)
+                    preference_penalty=abs(report["mean_velocity"]-34)*.20+max(0,5-spread)*.65+max(0,spread-13)*.40
+                    selection_score-=preference_penalty
+                    report["quiet_expression_preference"]={"velocity_spread":spread,"penalty":preference_penalty,"scope":"provisional user-guided MIDI preference"}
                 report["selection_score"]=selection_score
                 if not (report.get("piano_note_review") or {}).get("hard_reject") and not (report.get("local_sleep_flow") or {}).get("concerns") and (report["eligible"] or (advisory_mode(brief) and not report.get("continuity",{}).get("concerns"))) and (winner is None or selection_score>winner[0]):
                     winner = (selection_score,path,index)
                     # Local fast path only accepts a strong candidate after all existing MIDI gates.
-                    if __import__("os").environ.get("AURALUNA_LOCAL_REUSE")=="1" and report["eligible"] and report["score"]>=90:
+                    if __import__("os").environ.get("AURALUNA_LOCAL_REUSE")=="1" and report["eligible"] and report["score"]>=90 and not brief.get("compare_candidates"):
                         break
             except (ValueError,OSError,RuntimeError,subprocess.SubprocessError) as exc:
                 reports.append({"candidate":index,"seed":brief["seed"],"sampling":brief["sampling"],"error":str(exc)})
