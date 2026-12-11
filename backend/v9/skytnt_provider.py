@@ -124,7 +124,7 @@ def _generate(request_path, output_path,device):
     local_sleep=early_stop
     # Generate a compact original score; the producer stretches its rhythm uniformly.
     source_seconds=seconds*(.72 if local_sleep else 1.)
-    if local_sleep:event_budget=min(event_budget,max(128,int(seconds*6)))
+    if local_sleep:event_budget=min(event_budget,max(192,int(seconds*(8+min(3,int(request.get("retry",0)))))))
     import time
     inference_started=time.monotonic()
     with torch.inference_mode():
@@ -163,7 +163,7 @@ def _generate(request_path, output_path,device):
                     if note_count>int(5*seconds):
                         selected_prefix=preview
                         break
-                    if latest>=source_seconds+1.0:
+                    if latest>=source_seconds+max(4.0,seconds*.12):
                         print(f"PERF duration reached: {generated}/{event_budget} events",flush=True)
                         break
         finally:
