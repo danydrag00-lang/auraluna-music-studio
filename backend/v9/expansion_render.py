@@ -218,14 +218,14 @@ def render(root,bank,notes,frames,rng,pedal_controls=None,solo_sleep=False):
     out=np.zeros((frames,2),np.float32)
     last=None
     audited=set()
-    chosen_by_pitch={}
+    previous_by_pitch={}
     gentle=solo_sleep and bank=="steinway_b" and os.environ.get("AURALUNA_SLEEP_TOUCH")=="gentle"
     ordered=sorted(notes,key=lambda n:n.start)
     pedal_ends=(recorded_pedal_ends(ordered,pedal_controls,frames) if pedal_controls is not None else piano_pedal_releases(ordered)) if bank=="steinway_b" else []
     if solo_sleep and bank=="steinway_b" and pedal_controls is None:
         # Do not truncate a chord at the next simultaneous attack.
         harmonic_ends=piano_pedal_releases(ordered)
-        pedal_ends=[min(frames/SR,harmonic_ends[i],n.end+((.28 if n.pitch<60 else .32) if gentle else (.65 if n.pitch<60 else .45))) for i,n in enumerate(ordered)]
+        pedal_ends=[min(frames/SR,harmonic_ends[i],n.end+((.55 if n.pitch<60 else .45) if gentle else (.65 if n.pitch<60 else .45))) for i,n in enumerate(ordered)]
     next_same={};reattacks={}
     if bank=="steinway_b":
         for i in range(len(ordered)-1,-1,-1):
@@ -242,11 +242,9 @@ def render(root,bank,notes,frames,rng,pedal_controls=None,solo_sleep=False):
             pool=[r for r in eligible if abs(r["midi"]-n.pitch)==nearest]
             def rank(r):
                 d=sample_diagnostics(str(bank_directory(root,bank)/r["path"]),r["id"])
-                return (d["near_full_scale_fraction"]>.0001 or d["dc_offset"]>.01, d["terminal_noise_candidate"],abs(dynamic(r)-(min(n.velocity,32) if gentle else n.velocity)),abs(r["measured_midi"]-n.pitch),r["id"]==last,r["id"])
-            r=chosen_by_pitch.get(n.pitch) if gentle else None
-            if r is None:
-                r=min(pool,key=rank)
-                if gentle:chosen_by_pitch[n.pitch]=r
+                return (d["near_full_scale_fraction"]>.0001 or d["dc_offset"]>.01, d["terminal_noise_candidate"],abs(dynamic(r)-n.velocity),abs(r["measured_midi"]-n.pitch),r["id"]==previous_by_pitch.get(n.pitch),r["id"])
+            r=min(pool,key=rank)
+            previous_by_pitch[n.pitch]=r["id"]
             if rank(r)[0]:raise RuntimeError("No clean nearest-pitch piano sample")
         else:r=min(eligible,key=lambda r:(abs(r["midi"]-n.pitch),abs(dynamic(r)-n.velocity),r["id"]==last,r["id"]))
         last=r["id"]
@@ -262,7 +260,7 @@ def render(root,bank,notes,frames,rng,pedal_controls=None,solo_sleep=False):
             x=soft_piano_pitch(path,r["id"],n.pitch,r["measured_midi"]) if gentle else (dry_piano_pitch(path,r["id"],n.pitch,r["measured_midi"]) if solo_sleep else piano_pitch(path,r["id"],n.pitch,r["measured_midi"]))
             # Preserve the recorded decay, with a register-dependent release.
             # Shorten same-key tails at a reattack rather than stacking voices.
-            release=.35 if pedal_controls is not None else (((.32 if n.pitch<60 else .36) if gentle else (.75 if n.pitch<60 else .55)) if solo_sleep else (1.45 if n.pitch<60 else 1.15))
+            release=.35 if pedal_controls is not None else (((.50 if n.pitch<60 else .42) if gentle else (.75 if n.pitch<60 else .55)) if solo_sleep else (1.45 if n.pitch<60 else 1.15))
             end=min(frames,start+len(x),round(pedal_ends[i]*SR))
             if i in reattacks:end=min(end,round((reattacks[i]+(0. if solo_sleep else .06))*SR))
             length=end-start
@@ -284,7 +282,7 @@ def render(root,bank,notes,frames,rng,pedal_controls=None,solo_sleep=False):
         if solo_sleep and bank=="steinway_b":attack=.008+.010*max(0.,min(1.,(48-n.velocity)/24))
         if solo_sleep and bank=="steinway_b":
             # Gentle fade prevents a sharp attack; no synthetic vibrato or modulation.
-            attack=(.040+.015*max(0.,min(1.,(48-n.velocity)/24))) if gentle else (.022+.010*max(0.,min(1.,(48-n.velocity)/24)))
+            attack=(.010+.008*max(0.,min(1.,(48-n.velocity)/24))) if gentle else (.022+.010*max(0.,min(1.,(48-n.velocity)/24)))
         a=min(length//2,int(attack*SR))
         b=min(length//2,int(release*SR))
         if a:y[:a]*=(.5-.5*np.cos(np.linspace(0,np.pi,a)))[:,None]
