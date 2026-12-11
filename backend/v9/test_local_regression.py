@@ -127,6 +127,22 @@ class Regression(unittest.TestCase):
         self.assertTrue(all(abs((notes[i].start-notes[0].start)-(before[i][1]-before[0][1])*(notes[-1].start-notes[0].start)/28)<1e-6 for i in range(len(notes))))
         self.assertTrue(evaluate(midi,req)["eligible"])
 class MusicalFlowRegression(unittest.TestCase):
+    def test_reference_pentatonic_and_falling_line(self):
+        from producer_brain import reference_wind_down
+        result=reference_wind_down(self.notes([69,67,64,62,60]),8)["melody_rules"]
+        self.assertEqual(result["pentatonic_fit"],1.)
+        self.assertEqual(result["step_or_third_fraction"],1.)
+        self.assertEqual(result["falling_phrase_fraction"],1.)
+        self.assertEqual(result["leaps_above_fourth"],0)
+    def test_reference_detects_large_leaps(self):
+        from producer_brain import reference_wind_down
+        result=reference_wind_down(self.notes([60,72,60,67]),8)["melody_rules"]
+        self.assertEqual(result["leaps_above_fourth"],3)
+    def test_reference_detects_second_literal_hook(self):
+        from producer_brain import reference_wind_down
+        result=reference_wind_down(self.notes([60,62,64,67]*2),8)
+        self.assertIn(4,result["repeated_hook_lengths"])
+
     def test_reference_detects_hook_and_high_register(self):
         from producer_brain import reference_wind_down
         result=reference_wind_down(self.notes([84,86,88,89]*3),12)
