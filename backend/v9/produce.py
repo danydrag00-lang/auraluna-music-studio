@@ -64,7 +64,7 @@ def seed_for(*parts):return int(hashlib.sha256(":".join(map(str,(creative_seed,*
 if not job_id.isalnum():p.error("Job ID must be alphanumeric")
 job=ROOT/"jobs"/job_id; job.mkdir(parents=True,exist_ok=True)
 manifest=job/"job.json"
-config={"quality_revision":58,"mastering":a.mastering,"seed_variation":a.seed_variation,"seed":creative_seed,"aac_mode":a.aac_mode,"tuning":a.tuning,"nature_layers":a.nature_layers,"composition":a.composition,"engine":a.engine,"preset":a.preset,"seconds":a.seconds,"format":a.format,"variations":a.variations}
+config={"quality_revision":59,"mastering":a.mastering,"seed_variation":a.seed_variation,"seed":creative_seed,"aac_mode":a.aac_mode,"tuning":a.tuning,"nature_layers":a.nature_layers,"composition":a.composition,"engine":a.engine,"preset":a.preset,"seconds":a.seconds,"format":a.format,"variations":a.variations}
 if a.bpm is not None:config['bpm']=a.bpm
 if a.engine=='trained' and a.preset=='deep_sleep':
     config['sleep_effects']={k:os.environ.get('AURALUNA_SLEEP_'+k.upper(),default) for k,default in [('touch','expressive'),('denoise','off'),('reverb','off')]}
@@ -229,7 +229,7 @@ for v in range(1,a.variations+1):
     shared_score=None
     if a.engine=="trained" and a.preset=="deep_sleep" and instruments=="steinway_b" and a.seconds>120 and os.environ.get("AURALUNA_LOCAL_REUSE")=="1":
         from continuous_score import build_master
-        shared_score=build_master(folder,a.seconds,112,{"programs":[0],"bpm":a.bpm or 44,"mood":"deep_sleep"},HERE/"skytnt_provider.py",lambda i,j:seed_for(musical_v,i,j,"continuous")%2**31)
+        shared_score=build_master(folder,a.seconds,112,{"programs":[0],"bpm":a.bpm or 60,"mood":"deep_sleep"},HERE/"skytnt_provider.py",lambda i,j:seed_for(musical_v,i,j,"continuous")%2**31)
         print("Master score complete; rendering one fixed composition",flush=True)
     for i in range(count):
         key=f"{v}:{i}"
@@ -827,8 +827,8 @@ for v in range(1,a.variations+1):
         if sleep_review["events"]:
             kinds=sorted({e["type"] for e in sleep_review["events"]})
             failures.append("sleep audio review: "+", ".join(kinds))
-        if a.bpm is None or not 35<=a.bpm<=60:
-            failures.append("sleep tempo outside 35–60 BPM policy")
+        if not 56<=(a.bpm or 60)<=64:
+            failures.append("wind-down tempo outside 56–64 BPM reference policy")
         if a.seconds>=3600 and temp.stat().st_size>=100_000_000:
             failures.append("one-hour delivery exceeds 100 MB target")
     loud=quality["loudness"]
