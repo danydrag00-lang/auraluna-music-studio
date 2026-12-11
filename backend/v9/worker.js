@@ -206,7 +206,7 @@ export default {async fetch(req,env){
  if(req.method==="OPTIONS")return new Response(null,{status:204,headers});
  const url=new URL(req.url);
  const configured=Boolean(env.KAGGLE_USERNAME&&env.KAGGLE_API_TOKEN&&env.AURALUNA_ACCESS_KEY);
- if(url.pathname==="/"||url.pathname==="/health")return reply({service:"Auraluna",version:"V37-soft-pianist-experimental",softPianistConfigured:true,softPianistMaxTestSeconds:60,browserCheckpointDownload:true,softPianistMountVerified:false,neuralSleep:true,expansionConfigured:true,expansionDataset:PREMIUM_DATASET,expansionMountVerified:false,acousticV2:true,acousticV2Dataset:"dhanushdrag/auraluna-premium-acoustic-assets-v2",customBpm:true,tempoExport:true,nylonGuitar:true,aiComposer:Boolean(env.AI),composerModel:"@cf/meta/llama-3.3-70b-instruct-fp8-fast",composerPolicyRevision:3,liveResearch:true,generalWebSearch:false,freeResearchProviders:["Europe PMC","Crossref","Wikipedia"],archiveConfigured:Boolean(env.AURALUNA_ARCHIVE),configured,datasetConfigured:Boolean(env.KAGGLE_DATASET),cpuRouting:true});
+ if(url.pathname==="/"||url.pathname==="/health")return reply({service:"Auraluna",version:"V37-soft-pianist-experimental",softPianistConfigured:true,softPianistMaxTestSeconds:60,browserPrivateAssets:true,softPianistMountVerified:false,neuralSleep:true,expansionConfigured:true,expansionDataset:PREMIUM_DATASET,expansionMountVerified:false,acousticV2:true,acousticV2Dataset:"dhanushdrag/auraluna-premium-acoustic-assets-v2",customBpm:true,tempoExport:true,nylonGuitar:true,aiComposer:Boolean(env.AI),composerModel:"@cf/meta/llama-3.3-70b-instruct-fp8-fast",composerPolicyRevision:3,liveResearch:true,generalWebSearch:false,freeResearchProviders:["Europe PMC","Crossref","Wikipedia"],archiveConfigured:Boolean(env.AURALUNA_ARCHIVE),configured,datasetConfigured:Boolean(env.KAGGLE_DATASET),cpuRouting:true});
  if(!configured)return reply({error:"Credentials missing"},503);
  const bucket=env.AURALUNA_ARCHIVE;
  const slug=url.searchParams.get("slug")||"";
@@ -236,23 +236,25 @@ export default {async fetch(req,env){
    ].join("\n");
  }
  try{
-  if(url.pathname==="/browser-assets/checkpoint"&&req.method==="GET"){
-    // Fixed private asset, no user-selected upstream URL. Never forward token to storage.
-    const endpoint="https://www.kaggle.com/api/v1/datasets/download/dhanushdrag/auraluna-soft-pianist-v1/soft_piano_experimental_v1.json";
-    let response=await fetch(endpoint,{redirect:"manual",headers:{Authorization:"Bearer "+env.KAGGLE_API_TOKEN}});
+  if(url.pathname==="/browser-assets"&&req.method==="GET"){
+    const kind=url.searchParams.get("kind"),id=url.searchParams.get("id")||"";
+    let dataset,file,limit;
+    if(kind==="checkpoint"){dataset="auraluna-soft-pianist-v1";file="soft_piano_experimental_v1.json";limit=65536;}
+    else if(kind==="manifest"){dataset="auraluna-acoustic-expansion-v3";file="steinway_b/manifest.json";limit=1048576;}
+    else if(kind==="sample"&&/^[a-f0-9]{64}$/.test(id)){dataset="auraluna-acoustic-expansion-v3";file="steinway_b/"+id+".wav";limit=33554432;}
+    else return reply({error:"Unsupported private asset"},400);
+    const endpoint="https://api.kaggle.com/v1/datasets.DatasetApiService/DownloadDataset";
+    let response=await fetch(endpoint,{method:"POST",redirect:"manual",headers:{Authorization:"Bearer "+env.KAGGLE_API_TOKEN,"Content-Type":"application/json"},body:JSON.stringify({ownerSlug:"dhanushdrag",datasetSlug:dataset,fileName:file})});
     if([301,302,303,307,308].includes(response.status)){
       const target=new URL(response.headers.get("Location")||"",endpoint);
-      if(target.protocol!=="https:"||!["storage.googleapis.com","storage.cloud.google.com"].includes(target.hostname))return reply({error:"Unexpected asset storage host"},502);
+      if(target.protocol!=="https:"||!(target.hostname==="storage.googleapis.com"||target.hostname.endsWith(".storage.googleapis.com")))return reply({error:"Unexpected asset storage host"},502);
       response=await fetch(target,{redirect:"error"});
     }
-    if(!response.ok)return reply({error:"Private checkpoint download failed ("+response.status+")"},502);
-    const reader=response.body?.getReader();if(!reader)return reply({error:"Empty checkpoint"},502);
-    let size=0;const chunks=[];
-    while(true){const {value,done}=await reader.read();if(done)break;size+=value.length;if(size>65536){await reader.cancel();return reply({error:"Checkpoint exceeds expected size"},502);}chunks.push(value);}
-    const bytes=new Uint8Array(size);let offset=0;for(const chunk of chunks){bytes.set(chunk,offset);offset+=chunk.length;}
-    let data;try{data=JSON.parse(new TextDecoder().decode(bytes));}catch{return reply({error:"Unexpected checkpoint encoding; raw JSON required"},502);}
-    if(data?.model?.architecture!=="9-10-4 tanh MLP"||data?.report?.license!=="CC-BY-4.0")return reply({error:"Unexpected checkpoint format"},502);
-    return reply(data);
+    if(!response.ok||!response.body)return reply({error:"Private asset download failed ("+response.status+")"},502);
+    if(Number(response.headers.get("content-length"))>limit)return reply({error:"Asset exceeds limit"},502);
+    let total=0;
+    const bounded=new TransformStream({transform(chunk,controller){total+=chunk.byteLength;if(total>limit)throw Error("Asset exceeds limit");controller.enqueue(chunk);}});
+    return new Response(response.body.pipeThrough(bounded),{headers:{...headers,"Content-Type":"application/octet-stream","Cache-Control":"private, no-store"}});
   }
   if(url.pathname==="/test-kaggle"&&req.method==="GET"){await call("ListKernels",{pageSize:1});return reply({connected:true})}
   if(url.pathname==="/join"&&req.method==="POST"){
