@@ -51,9 +51,9 @@ jobs:
           assert all(x.shape=='VM.Standard.E2.1.Micro' for x in instances),'Other compute usage detected; refusing to provision'
           total=0
           for k in compartments:
-              total+=sum(x.size_in_gbs for x in paginated(storage.list_volumes,k) if x.lifecycle_state!='TERMINATED')
+              total+=sum(x.size_in_gbs for x in paginated(storage.list_volumes,compartment_id=k) if x.lifecycle_state!='TERMINATED')
               for ad in domains:
-                  total+=sum(x.size_in_gbs for x in paginated(storage.list_boot_volumes,ad.name,k) if x.lifecycle_state!='TERMINATED')
+                  total+=sum(x.size_in_gbs for x in paginated(storage.list_boot_volumes,availability_domain=ad.name,compartment_id=k) if x.lifecycle_state!='TERMINATED')
           assert total+50<=200,'Storage free allowance would be exceeded'
           print('Inventory passed; existing block storage GB:',total)
           images=paginated(comp.list_images,root,shape='VM.Standard.A1.Flex',operating_system='Canonical Ubuntu',operating_system_version='24.04',lifecycle_state='AVAILABLE')
