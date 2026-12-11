@@ -136,8 +136,9 @@ def compact_sleep_phrase(midi, request):
             report["concerns"].extend(review["concerns"])
             report["eligible"]=not report["concerns"]
         report["phrase_recovery"]={"source_notes":len(notes),"retained_notes":count,"boundary_seconds":boundary,"scope":"Complete onset groups with boundary release and uniform stretching; no invented notes"}
+        if reference_wind_down([n for t in phrase.instruments for n in t.notes],seconds)["repeated_hook_lengths"]:continue
         if report["eligible"] and report["score"]>=75:return phrase,report
-        if advisory_mode(request) and (best is None or rank_music(report)>rank_music(best[1])):best=(phrase,report)
+        if advisory_mode(request) and not (report.get("local_sleep_flow") or {}).get("concerns") and not (report.get("piano_note_review") or {}).get("hard_reject") and not (request.get("continuous_music") and review["concerns"]) and (best is None or rank_music(report)>rank_music(best[1])):best=(phrase,report)
     return best
 
 def recover_sleep_phrase(midi, request):
@@ -498,7 +499,7 @@ def produce(request, output, provider, candidates=3, timeout=300):
             # Vary sampling across candidates and outer production retries.
             profiles = ((.85,.95,32), (1.02,.97,64), (1.15,.98,96))
             if brief.get("mood")=="deep_sleep" and brief["programs"]==[0]:
-                profiles=((.78,.93,32),(.92,.95,48),(1.05,.97,64),(1.15,.98,80))
+                profiles=((.94,.95,48),(1.05,.96,64),(.86,.94,40),(1.12,.98,80))
             profile_index = (int(request.get("retry", 0)) + index) % len(profiles)
             temperature, top_p, top_k = profiles[profile_index]
             brief["sampling"] = dict(temperature=temperature, top_p=top_p, top_k=top_k)
@@ -553,6 +554,7 @@ def produce(request, output, provider, candidates=3, timeout=300):
                     selection_score-=ref["penalty"]
                     report["reference_wind_down"]=ref
                 report["selection_score"]=selection_score
+                report["score_is_not_approval"]=True
                 if not (report.get("piano_note_review") or {}).get("hard_reject") and not (report.get("local_sleep_flow") or {}).get("concerns") and not (report.get("reference_wind_down") or {}).get("repeated_hook_lengths") and (report["eligible"] or (advisory_mode(brief) and not report.get("continuity",{}).get("concerns"))) and (winner is None or selection_score>winner[0]):
                     winner = (selection_score,path,index)
                     # Local fast path only accepts a strong candidate after all existing MIDI gates.
