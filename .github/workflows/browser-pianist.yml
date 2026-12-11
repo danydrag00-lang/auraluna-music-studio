@@ -1,0 +1,20 @@
+name: Browser Pianist Validation
+on:
+  push:
+    paths: ['src/soft-piano-local.mjs','src/browser-piano-render.mjs','src/browser-studio.mjs','browser-studio.html','tests/browser-pianist.mjs','.github/workflows/browser-pianist.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: |
+          node --check src/soft-piano-local.mjs
+          node --check src/browser-piano-render.mjs
+          node --check src/browser-studio.mjs
+          node tests/browser-pianist.mjs
