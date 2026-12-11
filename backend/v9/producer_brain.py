@@ -145,9 +145,9 @@ def compact_sleep_phrase(midi, request):
             t.control_changes=[c for c in getattr(t,"control_changes",[]) if c.time<boundary]
         try:
             shape_sleep(phrase,dict(request,compact_neural_phrase=True))
-            repairs=repair_sleep_flow(phrase,request)
+
             report=evaluate(phrase,request)
-            if repairs:report["local_flow_repairs"]=repairs
+
         except (ValueError,RuntimeError):continue
         if request.get("continuous_music"):
             alignment=align_section_register(phrase,previous)
@@ -228,43 +228,6 @@ def piano_note_review(notes):
             "upper_voice_motion":motion,"longest_upper_note_run":run(top),
             "longest_identical_voicing_run":run(shapes),"hard_reject":bool(reasons),"concerns":reasons,
             "scope":"symbolic piano-note diagnostics; not learned musical understanding"}
-
-def repair_sleep_flow(midi, request):
-    """Bounded pitch-class preserving register and touch edits, then recheck."""
-    if request.get("mood")!="deep_sleep" or request["programs"]!=[0]:return []
-    notes=[n for t in midi.instruments if not t.is_drum for n in t.notes]
-    groups=[]
-    for n in sorted(notes,key=lambda n:(n.start,n.pitch)):
-        if not groups or n.start-groups[-1][0].start>.08:groups.append([])
-        groups[-1].append(n)
-    edits=[]
-    for i in range(3,len(groups)-2):
-        before=statistics.median(max(n.pitch for n in g) for g in groups[i-3:i])
-        after=statistics.median(max(n.pitch for n in g) for g in groups[i:i+3])
-        if abs(after-before)>15:
-            # Revoice the complete following group cluster, preserving intervals.
-            batch=[n for g in groups[i:i+3] for n in g]
-            options=[k for k in (-24,-12,12,24) if all(36<=n.pitch+k<=83 for n in batch)
-                     and abs(after+k-before)<=12]
-            if options:
-                k=min(options,key=lambda k:abs(after+k-before))
-                for n in batch:n.pitch+=k
-                edits.append({"seconds":groups[i][0].start,"octave_shift":k})
-        v0=statistics.mean(n.velocity for g in groups[i-3:i] for n in g)
-        v1=statistics.mean(n.velocity for g in groups[i:i+3] for n in g)
-        if abs(v1-v0)>18:
-            delta=max(-12,min(12,round(v0-v1)))
-            for g in groups[i:i+3]:
-                for n in g:n.velocity=max(22,min(65,n.velocity+delta))
-            edits.append({"seconds":groups[i][0].start,"velocity_adjustment":delta})
-    if edits:
-        consolidate_piano_keys(midi)
-        last={}
-        for n in sorted((n for t in midi.instruments if not t.is_drum for n in t.notes),key=lambda n:n.start):
-            prior=last.get(n.pitch)
-            if prior is not None and prior.end>n.start:prior.end=n.start
-            last[n.pitch]=n
-    return edits
 
 def local_sleep_flow(notes):
     """Detect local stalls and abrupt changes, not just whole-piece averages."""
@@ -656,9 +619,9 @@ def produce(request, output, provider, candidates=3, timeout=300):
                     print("Recovered complete neural phrase at a quiet boundary",flush=True)
                 else:
                     shape_sleep(midi, dict(brief,compact_neural_phrase=os.environ.get("AURALUNA_LOCAL_REUSE")=="1"))
-                    repairs=repair_sleep_flow(midi,brief)
+
                     report = evaluate(midi,brief)
-                    if repairs:report["local_flow_repairs"]=repairs
+
                 review_source_repetition(report,original_report,brief)
                 if brief.get("continuous_music"):
                     reference=musical_identity(pretty_midi.PrettyMIDI(brief["reference_midi"])) if brief.get("reference_midi") else None
