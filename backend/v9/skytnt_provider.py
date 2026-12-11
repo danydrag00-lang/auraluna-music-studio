@@ -103,6 +103,43 @@ def _generate(request_path, output_path,device):
             context_end=max(n.start for t in prefix.instruments for n in t.notes)
             context_notes={(t.program,n.pitch,round(n.start,5),round(n.end,5)) for t in prefix.instruments for n in t.notes}
             print(f"Neural continuation: {len(inst.notes)} context notes, {context_end:.2f}s",flush=True)
+    if not context_notes and request.get("mood")=="deep_sleep" and programs==[0]:
+        # A short original reference-shaped MIDI prompt guides the trained
+        # model before inference. The guide itself is excluded from output.
+        import io
+        from producer_brain import phrase_intention
+        plan=request.get("phrase_intention") or phrase_intention(int(request.get("seed",0)))
+        pcs=set(plan["pitch_classes"])
+        dest=plan["destination_pitch_class"]
+        pitches=[p for p in range(60,73) if p%12 in pcs]
+        endings=[p for p in pitches if p%12==dest]
+        end_pitch=min(endings,key=lambda p:abs(p-64)) if endings else pitches[0]
+        import random
+        rng=random.Random(int(request.get("seed",0)))
+        paths=[]
+        for top in pitches:
+            for middle in pitches:
+                if 1<=top-middle<=5 and 1<=middle-end_pitch<=5 and top-end_pitch<=9:
+                    paths.append((top,middle,end_pitch))
+        if paths:
+            melody=rng.choice(paths)
+        else:
+            melody=tuple(sorted(pitches,key=lambda p:abs(p-end_pitch))[:3][::-1])
+        guide=pretty_midi.PrettyMIDI(initial_tempo=bpm,resolution=480)
+        inst=pretty_midi.Instrument(0)
+        beat=60./bpm
+        root=next(p for p in range(36,48) if p%12==plan["root"])
+        inst.notes.append(pretty_midi.Note(29,root,0.,5.5*beat))
+        for pitch,t,length in zip(melody,(.6,2.1,3.8),(1.55,1.75,2.5)):
+            inst.notes.append(pretty_midi.Note(rng.randint(31,37),pitch,t*beat,(t+length)*beat))
+        guide.instruments.append(inst)
+        buf=io.BytesIO();guide.write(buf)
+        prompt=[list(row) for row in tok.tokenize(MIDI.midi2score(buf.getvalue()))]
+        while prompt and prompt[-1][0] in (tok.eos_id,tok.pad_id):prompt.pop()
+        prefix=pretty_midi.PrettyMIDI(io.BytesIO(MIDI.score2midi(tok.detokenize(prompt))))
+        context_end=max(n.start for t in prefix.instruments for n in t.notes)
+        context_notes={(t.program,n.pitch,round(n.start,5),round(n.end,5)) for t in prefix.instruments for n in t.notes}
+        print("Reference-guided neural opening: pentatonic, soft touch, sparse descending context",flush=True)
     rows = list(prompt)
     seed = int(request.get("seed", 0)) % (2**31)
     torch.manual_seed(seed)
