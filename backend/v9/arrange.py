@@ -444,7 +444,7 @@ def clean_track(x,name):
     restoration={"status":"skipped_recorded_phrase"}
     if dry_sleep_piano and name=="steinway_b":
         denoise=os.environ.get("AURALUNA_SLEEP_DENOISE","auto")
-        if denoise=="gentle" or (denoise=="auto" and not stable_sleep_piano):x,restoration=restore_noise(x,gentle=True)
+        if denoise in ("gentle","auto"):x,restoration=restore_noise(x,gentle=True)
         else:restoration={"status":"bypassed_dry_piano_reference"}
     elif name not in ("bansuri","singing_bowls"):x,restoration=restore_noise(x)
     if dry_sleep_piano and name=="steinway_b" and (stable_sleep_piano or os.environ.get("AURALUNA_CHATGPT_SCORE")=="1"):
@@ -652,7 +652,12 @@ for name,ns in parts.items():
         from acoustic_v2_render import render
         x=render(os.environ["AURALUNA_ACOUSTIC_V2"],{"nylon_guitar":"meta_nylon_guitar","upright_piano":"meta_piano","steel_guitar":"meta_steel_guitar"}[name],ns,frames,rng,soft=a.mood!="study_focus")
     else:x=felt(ns) if name=="felt_piano" else acoustic(name,ns) if name in ("flute","cello") else font_render(name,ns)
-    x=balance(clean_track(x,name),levels[name])*10**(gains.get(name,0)/20)
+    x=clean_track(x,name)
+    polish=stable_sleep_piano and name=="steinway_b" and os.environ.get("AURALUNA_ACOUSTIC_ENHANCER","auto")=="auto"
+    if polish:x=soften_transients(x,name)
+    piano_trim=-6.0 if stable_sleep_piano and name=="steinway_b" else 0.0
+    x=balance(x,levels[name])*10**((gains.get(name,0)+piano_trim)/20)
+    track_quality[name]["audio_polish"]={"enabled":polish,"piano_trim_db":piano_trim,"scope":"Dry instrument only; bounded noise and transient reduction, no added echo"}
     x=intro_envelope(place(x,name),name)
     stem_peak=float(np.max(np.abs(x)))
     stem_gain=min(1.,10**(-6/20)/max(stem_peak,1e-12))
@@ -660,7 +665,7 @@ for name,ns in parts.items():
     track_quality[name]["mixed_stem_headroom_db"]=20*math.log10(stem_gain)
     track_quality[name]["mixed_stem_rms_dbfs"]=10*math.log10(max(float(np.mean(x*x,dtype=np.float64)),1e-12))
     track_quality[name]["mixed_stem_peak_dbfs"]=20*math.log10(max(float(np.max(np.abs(x))),1e-12))
-    track_quality[name]["target_rms_dbfs"]=levels[name]+gains.get(name,0)
+    track_quality[name]["target_rms_dbfs"]=levels[name]+gains.get(name,0)+piano_trim
     if os.environ.get("AURALUNA_STEMS")=="1":sf.write(out/("stem_"+name+".flac"),x,SR,subtype="PCM_24")
     mix+=x
     report[name]=len(ns)
