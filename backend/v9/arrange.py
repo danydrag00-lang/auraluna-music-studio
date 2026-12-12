@@ -458,6 +458,30 @@ def clean_track(x,name):
         x=x-(1-10**(-2/20))*brightness
         x=sosfilt(butter(2,5500,fs=SR,btype="lowpass",output="sos"),x,axis=0).astype(np.float32)
         restoration["reference_tone"]={"highpass_hz":40,"low_shelf_approx_db":1.5,"low_shelf_hz":200,"attack_band_reduction_db":2,"attack_band_hz":[2000,4000],"lowpass_hz":5500,"scope":"Warm acoustic reference EQ; measured output comparison required"}
+    # Conservative adaptive EQ enhancer, operating on existing acoustic energy.
+    # No exciter, saturation, stereo widening, or artificial reverberation.
+    if dry_sleep_piano and name=="steinway_b" and os.environ.get("AURALUNA_ACOUSTIC_ENHANCER","auto")=="auto":
+        from scipy.signal import welch, sosfiltfilt
+        hz,psd=welch(x,fs=SR,nperseg=min(8192,len(x)),axis=0)
+        power=psd.sum(axis=1)
+        total_power=max(float(power.sum()),1e-20)
+        body=float(power[(hz>=100)&(hz<250)].sum()/total_power)
+        clarity=float(power[(hz>=700)&(hz<1800)].sum()/total_power)
+        harshness=float(power[(hz>=2000)&(hz<4000)].sum()/total_power)
+        # Small corrections only, conditional on measured band energy.
+        body_db=min(1.,max(0.,10*math.log10(.22/max(body,1e-9)))) if body>.025 else 0.
+        clarity_db=min(.8,max(0.,10*math.log10(.09/max(clarity,1e-9)))) if clarity>.01 and harshness<.035 else 0.
+        harsh_db=min(1.5,max(0.,10*math.log10(max(harshness,1e-9)/.05)))
+        original=x.copy()
+        for lo,hi,db in [(100,250,body_db),(700,1800,clarity_db),(2000,4000,-harsh_db)]:
+            if abs(db)<.05:continue
+            band=sosfiltfilt(butter(2,[lo,hi],fs=SR,btype="bandpass",output="sos"),original,axis=0)
+            x=(x+(10**(db/20)-1)*band).astype(np.float32)
+        # Reject processing that materially changes the original piano signal.
+        delta=float(np.sum((x-original)**2,dtype=np.float64)/max(np.sum(original**2,dtype=np.float64),1e-20))
+        applied=bool(np.isfinite(x).all() and delta<=.02)
+        if not applied:x=original
+        restoration["acoustic_enhancer"]={"status":"applied" if applied and max(body_db,clarity_db,harsh_db)>=.05 else ("unchanged" if applied else "bypassed_signal_protection"),"body_fraction":body,"clarity_fraction":clarity,"harshness_fraction":harshness,"body_gain_db":body_db if applied else 0.,"clarity_gain_db":clarity_db if applied else 0.,"harshness_cut_db":harsh_db if applied else 0.,"relative_difference_energy":delta,"scope":"Adaptive low-gain acoustic EQ; no new harmonics; listening verification required"}
     # Solo piano only: correct persistent speaker imbalance without narrowing
     # stereo, adding artificial width, changing timing, or boosting a dead channel.
     if dry_sleep_piano and name=="steinway_b" and os.environ.get("AURALUNA_SPEAKER_BALANCE","auto")=="auto":
