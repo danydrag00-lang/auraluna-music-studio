@@ -630,10 +630,9 @@ for v in range(1,a.variations+1):
                 # Start audibly, then smoothly approach the normal body level.
                 intro=np.clip(ix/(min(60.,a.seconds)*SR),0.,1.)
                 if reference_master:
-                    # Broad opening touch, not a copied reference waveform.
-                    # Softer first seconds and smooth recovery into the body.
-                    opening_t=ix/SR
-                    opening_db=np.interp(opening_t,[0.,1.,3.,5.,8.,12.],[-4.,-4.,-3.,-1.8,-.8,0.])
+                    # Ease from a softly audible opening into the normal body
+                    # over the whole first minute; no abrupt gain steps.
+                    opening_db=-4.5*(1.-intro*intro*(3.-2.*intro))
                     x*=10**(opening_db[:,None]/20)
                 else:x*= (10**((-3.*(.5+.5*np.cos(np.pi*intro)))/20))[:,None]
             limit=10**(peak_ceiling/20)
@@ -680,10 +679,17 @@ for v in range(1,a.variations+1):
         body_peak=float(np.percentile(np.abs(body),99.9)) if len(body) else peak
         peak_db=20*math.log10(max(peak,1e-10))
         relative=20*math.log10(max(peak,1e-10)/max(body_peak,1e-10))
+        # Inspect the first minute in five-second windows for level progression.
+        # Silence and musical breathing are not themselves defects.
+        windows=[]
+        for offset in range(0,len(x),5*SR):
+            block=x[offset:offset+5*SR]
+            rms=float(np.sqrt(np.mean(block*block,dtype=np.float64)))
+            windows.append({"start_seconds":offset/SR,"rms_dbfs":round(20*math.log10(max(rms,1e-10)),2),"peak_dbfs":round(20*math.log10(max(float(np.max(np.abs(block))),1e-10)),2)})
         # A quiet opening may legitimately contain a small transient; reject
         # only material peaks, not merely a high ratio to near-silence.
         passed=(peak_db<=true_peak_limit and relative<=6) if reference_master else (peak_db<=-12 or (peak_db<=-6 and relative<=6))
-        return {"status":"passed" if passed else "review_required","opening_seconds":end/SR,"opening_peak_dbfs":peak_db,"relative_to_body_peak_db":relative,"body_reference_percentile":99.9,"scope":"Decoded sample peak screening; not subjective calmness"}
+        return {"status":"passed" if passed else "review_required","opening_seconds":end/SR,"opening_peak_dbfs":peak_db,"relative_to_body_peak_db":relative,"body_reference_percentile":99.9,"first_minute_level_windows":windows,"scope":"Decoded sample peak and five-second level screening; not subjective calmness"}
     opening_correction_db=0.
     normalization=None
     if normalize_master:
@@ -941,7 +947,7 @@ for v in range(1,a.variations+1):
             quality["warnings"].append("Persistent low-mid tonal concentration: audition individual instruments; not proof of noise.")
         eq_report["bands"]=[{k:b[k] for k in ("name","hz","max_cut_db","max_applied_cut_db")} for b in eq_bands]
     quality["progressive_audio_review"]=progressive_report
-    if reference_master:quality["reference_acoustic_targets"]={"warmth_band_hz":[60,250],"warmth_fraction_target":.35,"stereo_correlation_target":.29,"channel_imbalance_target_db":.03,"opening":"gentle first 12 seconds, original melody","scope":"Guidance, not hard gates; actual decoded stereo and tonal measurements required"}
+    if reference_master:quality["reference_acoustic_targets"]={"warmth_band_hz":[60,250],"warmth_fraction_target":.35,"stereo_correlation_target":.29,"channel_imbalance_target_db":.03,"opening":"gentle first minute, original melody, smooth gain progression","scope":"Guidance, not hard gates; actual decoded stereo and tonal measurements required"}
     quality["equalisation"]=eq_report
     quality["mastering"]={"profile":a.mastering,"gain_db":master_gain,"sample_ceiling_dbfs":peak_ceiling,"fade_in_seconds":fade_in,"fade_out_seconds":fade_out,"scope":"Gain, soft sample peak shaping and fades; YouTube additionally uses peak-constrained constant-gain normalization; YouTube uses 4x oversampled limiting and decoded peak verification."}
     if normalization is not None:
