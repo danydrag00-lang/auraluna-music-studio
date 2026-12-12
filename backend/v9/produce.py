@@ -20,11 +20,12 @@ def master_filter_tail(gain_db,pre_peak_db,padding_db):
             f"alimiter=limit={10**(pre_peak_db/20):.8f}:attack=5:release=180:level=false:latency=true,"
             f"aresample=48000,volume={-padding_db:.6f}dB")
 
-def opening_peak_events(peaks):
+def opening_peak_events(peaks, opening_windows=None):
     """Find material level outliers and excessive opening attacks in 1s windows."""
     import statistics
     events=[]
     for i,peak in enumerate(peaks):
+        if opening_windows is not None and i>=opening_windows:break
         neighbors=[p for j,p in enumerate(peaks[max(0,i-5):i+6],start=max(0,i-5))
                    if j!=i and p>-45.]
         # A firm attack in the first fifteen seconds should remain well below
@@ -734,9 +735,13 @@ for v in range(1,a.variations+1):
         peak_events=[]
         if reference_master:
             peaks=[20*math.log10(max(float(np.max(np.abs(x[i:i+SR]))),1e-10)) for i in range(0,len(x),SR)]
-            peak_events=opening_peak_events(peaks)
+            # A short has a brief introduction, not a minute-long wind-down.
+            # Keep the existing calm peak limits within that actual intro.
+            # Whole-track true peak and sleep dynamics checks remain independent.
+            opening_windows=math.ceil(end/SR) if a.seconds<=60 else None
+            peak_events=opening_peak_events(peaks,opening_windows)
         passed=(peak_db<=true_peak_limit and relative<=6 and not peak_events) if reference_master else (peak_db<=-12 or (peak_db<=-6 and relative<=6))
-        return {"status":"passed" if passed else "review_required","opening_seconds":end/SR,"opening_peak_dbfs":peak_db,"relative_to_body_peak_db":relative,"body_reference_percentile":99.9,"first_minute_level_windows":windows,"peak_note_events":peak_events,"scope":"Decoded peak-note and level screening; not subjective calmness"}
+        return {"status":"passed" if passed else "review_required","opening_seconds":end/SR,"opening_peak_dbfs":peak_db,"relative_to_body_peak_db":relative,"body_reference_percentile":99.9,"first_minute_level_windows":windows,"peak_note_events":peak_events,"peak_event_screen_seconds":end/SR if a.seconds<=60 else len(x)/SR,"scope":"Decoded peak-note and level screening; not subjective calmness"}
     opening_correction_db=0.
     opening_peak_envelopes={}
     normalization=None
