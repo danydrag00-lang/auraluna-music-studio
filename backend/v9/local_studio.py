@@ -116,6 +116,118 @@ def production_progress(log):
         return dict(phase="preparing audio" if done>=total else "composing",completedSections=done,totalSections=total,progress=min(60,60*done/max(1,total)))
     return dict(phase="initialising",progress=0)
 
+MASTER_PLAN_FIELDS=("tonal_centre","harmonic_vocabulary","melodic_identity","phrase_and_rhythm","expression_and_articulation","dynamic_arc","ending")
+PASSAGE_FIELDS=("role","harmonic_path","melodic_development","texture_and_dynamics","transition_in","transition_out")
+
+def validate_master_plan(plan,spans):
+    """Reject incomplete, malformed or incorrectly timed planning output."""
+    if not isinstance(plan,dict) or set(plan)!=set(MASTER_PLAN_FIELDS)|{"passages"}:
+        raise ValueError("Invalid master plan fields")
+    def valid_text(value):
+        return isinstance(value,str) and 0<len(value.strip())<=1500
+    if not all(valid_text(plan[k]) for k in MASTER_PLAN_FIELDS):
+        raise ValueError("Incomplete master musical identity")
+    passages=plan["passages"]
+    if not isinstance(passages,list) or len(passages)!=len(spans):
+        raise ValueError("Master plan must cover every passage")
+    start=0
+    for row,span in zip(passages,spans):
+        if not isinstance(row,dict) or set(row)!=set(PASSAGE_FIELDS)|{"start","end"}:
+            raise ValueError("Invalid master plan passage")
+        if type(row["start"]) is not int or type(row["end"]) is not int or row["start"]!=start or row["end"]!=start+span:
+            raise ValueError("Master plan timeline must be contiguous")
+        if not all(valid_text(row[k]) for k in PASSAGE_FIELDS):
+            raise ValueError("Incomplete master plan passage")
+        start+=span
+    return plan
+
+def prepare_master_plan(target,r,prompt,spans,history,log_stream):
+    """Use the authenticated subscription CLI to plan, before requesting notes."""
+    global PROCESS
+    from subscription_composer import codex_command,creative_direction,continuation_context
+    import tempfile,signal
+    plan_path=target.parent/"master_plan.json"
+    if plan_path.exists():
+        return validate_master_plan(json.loads(plan_path.read_text()),spans)
+    direction=creative_direction(r["job"],1,history)
+    # Legacy checkpoints may predate the planning feature. Preserve their notes
+    # and explicitly ask the planner to accommodate their established identity.
+    old_parts=[]
+    for i in range(len(spans)):
+        part=target.parent/f"continuation_{i:03d}.mid"
+        if not part.exists():break
+        old_parts.append(part)
+    inherited=continuation_context(old_parts,300*len(old_parts),r["seconds"]) if old_parts else ""
+    if old_parts:print("Master plan: adapting to existing legacy checkpoints",file=log_stream,flush=True)
+    with LOCK:
+        if STATE["state"]=="STOPPING":raise RuntimeError("Planning cancelled")
+        STATE.update(phase="planning complete musical work",progress=2)
+    fields={k:{"type":"string"} for k in MASTER_PLAN_FIELDS}
+    passage_fields={k:{"type":"string"} for k in PASSAGE_FIELDS}
+    passage_fields.update(start={"type":"integer"},end={"type":"integer"})
+    fields["passages"]={"type":"array","items":{"type":"object","properties":passage_fields,"required":list(passage_fields),"additionalProperties":False}}
+    schema={"type":"object","properties":fields,"required":list(fields),"additionalProperties":False}
+    boundaries=[{"start":sum(spans[:i]),"end":sum(spans[:i+1])} for i in range(len(spans))]
+    for attempt in range(1,3):
+        with tempfile.TemporaryDirectory(prefix="auraluna-plan-") as scratch:
+            work=Path(scratch)
+            cmd,env=codex_command(prompt,min(300,r["seconds"]),r["bpm"],work)
+            (work/"schema.json").write_text(json.dumps(schema))
+            cmd[-1]=f"""Act as an experienced acoustic piano composer. Create the MASTER MUSICAL PLAN before any individual notes are generated. Return only the structured plan, no MIDI events, tools or commands.
+Original solo Steinway wind-down piano, total {r['seconds']} seconds, {r['bpm']} BPM. Binding reference: lyrical upper melody, gentle common-tone harmonies, 60–72 melody register, 36–48 bass, pp–mp, soft opening, natural phrase breathing, no strong climaxes or repetitive chord loops. User preference: {prompt}
+Initial creative direction: {direction}
+Established context from older checkpoints, if any: {inherited}
+Plan one evolving musical identity, a recognisable original theme described as contour and rhythm (not copied music), tonal centre and harmonic vocabulary, long-range harmonic journey, register, rhythm, expression, dynamics and natural final release.
+Create one entry for every exact time window: {json.dumps(boundaries)}. These are composition checkpoints, NOT independent songs. Give each entry a distinct musical function, harmonic path, motif development, touch and texture, and explicit entry and exit transition. Link each exit to the following entry with compatible harmony and melody. Only the actual final passage may resolve and decay; no internal fade, restart or standalone cadence. Prefer a long lyrical thought over a series of unrelated chords. Preserve a soothing sound throughout. Keep each text field concise and specific (under 1200 characters)."""
+            with LOCK:
+                if STATE["state"]=="STOPPING":raise RuntimeError("Planning cancelled")
+                PROCESS=subprocess.Popen(cmd,cwd=work,env=env,stdout=log_stream,stderr=subprocess.STDOUT,start_new_session=True)
+                proc=PROCESS
+            deadline=time.monotonic()+300
+            try:
+                while proc.poll() is None:
+                    if time.monotonic()>=deadline:raise RuntimeError("Master plan exceeded its bounded time limit; no paid API fallback")
+                    with LOCK:
+                        if STATE["state"]=="STOPPING":raise RuntimeError("Planning cancelled")
+                    time.sleep(.5)
+            finally:
+                if proc.poll() is None:
+                    try:os.killpg(proc.pid,signal.SIGTERM)
+                    except ProcessLookupError:pass
+                    try:proc.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        try:os.killpg(proc.pid,signal.SIGKILL)
+                        except ProcessLookupError:pass
+                        proc.wait(timeout=5)
+                with LOCK:
+                    PROCESS=None
+            with LOCK:
+                if STATE["state"]=="STOPPING":raise RuntimeError("Planning cancelled")
+            if proc.returncode or not (work/"score.json").is_file():
+                raise RuntimeError("Codex master planning failed; see production log; no paid API fallback")
+            try:
+                plan=validate_master_plan(json.loads((work/"score.json").read_text()),spans)
+            except (ValueError,TypeError) as exc:
+                print(f"Master plan rejected ({attempt}/2): {exc}",file=log_stream,flush=True)
+                if attempt==2:raise
+                continue
+            tmp=plan_path.with_suffix(".tmp")
+            tmp.write_text(json.dumps(plan,ensure_ascii=False,indent=2))
+            os.replace(tmp,plan_path)
+            print(f"Master plan accepted: {len(spans)} linked passages covering {r['seconds']} seconds",file=log_stream,flush=True)
+            return plan
+
+def master_passage_direction(plan,index):
+    # Keep the whole work visible, with a clear focus on the current time window.
+    role=("opening and actual ending" if len(plan["passages"])==1 else
+          "opening only; no final resolution" if index==0 else
+          "continuation and actual ending" if index==len(plan["passages"])-1 else
+          "internal continuation; no new introduction or final resolution")
+    return ("BINDING MASTER PLAN: "+json.dumps(plan,ensure_ascii=False,separators=(",",":"))+
+            "\nCurrent passage: "+str(index+1)+"/"+str(len(plan["passages"]))+" ("+role+"). "+
+            "Use its harmonic path, development and transitions. This plan overrides any generic standalone opening/ending directions except at the actual boundaries of the whole work. "+
+            "Output local note times only. The established score tail takes precedence for immediate voice-leading; preserve the global tonal and melodic identity. Do not invent a new theme or key for a retry.")
+
 def run_job(r,prompt="",profile=None,resume=0):
     global PROCESS
     try:
@@ -130,6 +242,7 @@ def run_job(r,prompt="",profile=None,resume=0):
                     history=recent_melodies(target)
                     print(f"Musical identity: comparing against {len(history)} earlier local scores",file=f,flush=True)
                     spans=[min(300,r["seconds"]-i) for i in range(0,r["seconds"],300)]
+                    plan=prepare_master_plan(target,r,prompt,spans,history,f)
                     accepted_parts=[]
                     for index,span in enumerate(spans):
                         part=target if len(spans)==1 else target.parent/f"continuation_{index:03d}.mid"
@@ -150,7 +263,7 @@ def run_job(r,prompt="",profile=None,resume=0):
                                 STATE.update(phase="checking ChatGPT login",composeAttempt=attempt,composeAttempts=3,progress=3)
                             with tempfile.TemporaryDirectory(prefix="auraluna-compose-") as scratch:
                                 work=Path(scratch)
-                                direction=creative_direction(r["job"],attempt,history)+ "\n"+context
+                                direction=master_passage_direction(plan,index)+"\n"+context
                                 cmd,env=codex_command(prompt+"\n"+direction,span,r["bpm"],work,feedback=feedback,previous=previous)
                                 with LOCK:
                                     if STATE["state"]=="STOPPING":
@@ -215,6 +328,7 @@ def run_job(r,prompt="",profile=None,resume=0):
                                     STATE.update(phase="score accepted; preparing audio",progress=45)
                                 break
                         accepted_parts.append(part)
+                        print(f"Master score: continuation {index+1}/{len(spans)} saved",file=f,flush=True)
                     if len(spans)>1:assemble_continuous_score(accepted_parts,target,r["seconds"],r["bpm"])
                 r["chatgpt_score"]=True
             with LOCK:
