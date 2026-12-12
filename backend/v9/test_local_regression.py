@@ -4,6 +4,27 @@ from producer_brain import shape_sleep, evaluate
 from request import normalize, command
 
 class Regression(unittest.TestCase):
+    def test_gentle_opening_touch_and_pacing(self):
+        from subscription_composer import shape_opening_touch,opening_score_review
+        notes=[NS(pitch=64,start=.4,end=3.,velocity=48),
+               NS(pitch=43,start=2.,end=5.,velocity=45),
+               NS(pitch=67,start=3.,end=6.,velocity=30),
+               NS(pitch=65,start=30.,end=34.,velocity=55),
+               NS(pitch=64,start=61.,end=64.,velocity=48)]
+        original=[(n.pitch,n.start,n.end) for n in notes]
+        self.assertEqual(shape_opening_touch(notes,300),3)
+        self.assertLessEqual(notes[0].velocity,34)
+        self.assertLessEqual(notes[1].velocity,31)
+        self.assertEqual(notes[2].velocity,30)
+        self.assertGreater(notes[3].velocity,notes[0].velocity)
+        self.assertEqual(notes[4].velocity,48)
+        self.assertEqual([(n.pitch,n.start,n.end) for n in notes],original)
+        review=opening_score_review(notes,300)
+        self.assertEqual(review["seconds"],60)
+        self.assertEqual(review["first_melody_seconds"],.4)
+        self.assertAlmostEqual(review["onset_groups_per_second"],4/60)
+        self.assertAlmostEqual(review["upper_onsets_per_second"],3/60)
+
     def test_encoded_true_peak_recovery(self):
         import ast,math
         from pathlib import Path
