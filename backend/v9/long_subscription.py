@@ -38,6 +38,10 @@ EDIT = {"type":"object","properties":{"index":{"type":"integer"},"pitch":{"type"
     "required":["index","pitch"],"additionalProperties":False}
 PATCH = {"type":"object","properties":{"edits":{"type":"array","items":EDIT}},
     "required":["edits"],"additionalProperties":False}
+QUALITY_PATCH = {"type":"object","properties":{"edits":{"type":"array","items":{
+    "type":"object","properties":{"index":{"type":"integer"},"field":{"type":"string","enum":["pitch","velocity"]},"value":{"type":"integer"}},
+    "required":["index","field","value"],"additionalProperties":False}}},
+    "required":["edits"],"additionalProperties":False}
 RULES = """Original solo acoustic sleep piano; no quoted reference melody.
 60 BPM wind-down, small legato intervals, C4–C5 primary melody (MIDI 60–72),
 C2–C3 open bass (36–48), soft supporting inner voices. Diatonic/modal/pentatonic,
@@ -45,7 +49,19 @@ one harmony per 2–4 bars, no strong cadence or independent sectional endings.
 Velocity 25–48, bass quieter than melody, no abrupt register or touch changes.
 Avoid nonoverlapping exact melodic sequences of 4–8 notes. Do not confuse bass
 or chord familiarity with melody. Use real breathing spaces and subtle rubato.
-Decrease onset density toward sleep entry (one onset per 3–7 seconds)."""
+Decrease onset density toward sleep entry (one onset per 3–7 seconds).
+Write a beautiful singing, unhurried right-hand line rather than disconnected
+scale notes. Shape 6–10-second question-and-answer phrases with a single gentle
+high point, a slightly relaxed ending, and an answering contour. Use a quiet
+left hand with occasional moving inner voice, not a repetitive ostinato or a
+chord under every melody attack. Let harmony lead the melodic destination;
+use common tones across chord changes, stepwise resolutions of tensions,
+and different inversions rather than abrupt bass leaps. Choose expressive
+note lengths and organic timing, not grid-aligned pulses or random jitter.
+Avoid sustained close semitone collisions and accented bass attacks.
+Before submitting a passage, silently review voice leading, phrase arcs,
+accompaniment balance, pedal releases and the next passage connection.
+Do not equate originality with random pitch changes or avoidance of all themes."""
 
 def atomic_json(path, data):
     path = Path(path)
@@ -191,7 +207,7 @@ def compose(folder, seconds, bpm, prompt, query=query_codex):
     folder=Path(folder)
     folder.mkdir(parents=True,exist_ok=True)
     checkpoint=folder/"long_composition.json"
-    spec={"revision":2,"seconds":seconds,"bpm":bpm,"prompt":prompt}
+    spec={"revision":3,"seconds":seconds,"bpm":bpm,"prompt":prompt}
     identity=hashlib.sha256(compact(spec).encode()).hexdigest()
     zones=schedule(seconds)
     intervals=spans(seconds)
@@ -246,36 +262,38 @@ def compose(folder, seconds, bpm, prompt, query=query_codex):
             raise ValueError("Missing harmonic continuation context")
         # Persist the candidate separately, without overwriting accepted notes.
         atomic_json(pending,{"continuation":k,"notes":rows,"harmonic_context":context,"pedal":pedal})
+        from musical_quality import inspect as inspect_quality, apply_edits
         for attempt in range(4):
             try:
                 all_rows=validate_rows(rows,seconds,start,end,prefix)
             except (ValueError, TypeError, KeyError):
-                # A structurally invalid candidate is not safe to patch by pitch.
-                # Retain diagnostic data but permit a new candidate on Retry.
                 os.replace(pending,folder/"long_invalid_candidate.json")
                 raise
             issues=duplicates(all_rows)
-            if not issues:
+            quality=inspect_quality(all_rows,editable_from=len(prefix))
+            if not issues and not quality["issues"]:
                 break
-            # Every accepted earlier phrase is immutable. Only edit the later
-            # occurrence where it intersects the new continuation.
             targets=[]
             for issue in issues:
                 ids=[i-len(prefix) for i in issue["indices"] if i>=len(prefix)]
-                if ids:targets.append(dict(issue,indices=ids))
-            if not targets:
+                if ids:targets.append(dict(issue,indices=ids,kind="repeated_hook",fields=["pitch"]))
+            if issues and not targets:
                 raise ValueError("Repeated melody in previously accepted score")
+            targets.extend(dict(issue,indices=[i-len(prefix) for i in issue["indices"]])
+                           for issue in quality["issues"])
             atomic_json(pending,{"continuation":k,"notes":rows,"issues":targets,"harmonic_context":context,"pedal":pedal})
             if attempt==3:
-                raise ValueError("Targeted melody correction exhausted: "+compact(targets[:4]))
-            print(f"Correcting continuation {k+1}: {len(targets)} repeated melodic signatures",flush=True)
+                raise ValueError("Targeted musical correction exhausted: "+compact(targets[:4]))
+            print(f"Correcting continuation {k+1}: {len(targets)} local musical faults",flush=True)
             repair=query(RULES+"\nPlan: "+compact(state["plan"])+
                 "\nPrevious harmonic context: "+state["harmonic_context"]+
                 "\nPrior notes: "+compact(recent)+"\nIndexed candidate (zero-based): "+compact(rows)+
-                "\nFlagged motifs and editable indices: "+compact(targets[:8])+
-                "\nOnly change listed later-occurrence upper pitches, by at most 4 semitones. "+
-                "Preserve all other notes, timing, velocity and harmony.",PATCH,seconds,bpm)
-            rows=patch(rows,repair["edits"],targets[:8])
+                "\nFlagged faults and allowed editable fields: "+compact(targets[:8])+
+                "\nRepair only flagged notes. Upper pitch changes limited to 4 semitones; "+
+                "bass velocity may only decrease by at most 12 and never below 25. "+
+                "Preserve all other notes, timing, pedal, and the intended harmony. "+
+                "Choose musical repairs that also avoid new repeated hooks.",QUALITY_PATCH,seconds,bpm)
+            rows=apply_edits(rows,repair["edits"],targets[:8])
             state["corrections"].append({"continuation":k,"edits":repair["edits"]})
             atomic_json(pending,{"continuation":k,"notes":rows,"harmonic_context":context,"pedal":pedal})
         # Reuse existing reference continuity gates on the full accumulated
@@ -297,6 +315,7 @@ def compose(folder, seconds, bpm, prompt, query=query_codex):
         "plan":state["plan"],"seconds":seconds,"continuations":len(intervals),
         "note_count":len(state["notes"]),"pedal_event_count":len(state.get("pedal",[])),"targeted_corrections":state["corrections"],
         "score_sha256":hashlib.sha256(target.read_bytes()).hexdigest(),
+        "musical_quality":__import__("musical_quality").inspect(state["notes"]),
         "artistic_approval":False,"reference_audio_comparison":"not performed"})
     return target
 
