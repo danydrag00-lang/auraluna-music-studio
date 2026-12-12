@@ -245,5 +245,91 @@ class StudioRegression(unittest.TestCase):
                 server.shutdown()
                 worker.join(timeout=5)
 
+
+class ContinuousSubscriptionRegression(unittest.TestCase):
+    def test_duration_schedule_and_continuous_intervals(self):
+        from long_subscription import DURATIONS,schedule,spans
+        for seconds in DURATIONS:
+            intervals=spans(seconds)
+            self.assertEqual(intervals[0][0],0)
+            self.assertEqual(intervals[-1][1],seconds)
+            self.assertTrue(all(a[1]==b[0] for a,b in zip(intervals,intervals[1:])))
+            self.assertTrue(all(0<b-a<=120.000001 for a,b in intervals))
+        self.assertEqual([int(x[1]) for x in schedule(3600)],[300,900,1800,2700,3300,3600])
+        self.assertGreater(schedule(3600)[0][3],schedule(3600)[-1][3])
+
+    def test_cross_boundary_duplicate_indices_and_targeted_edit(self):
+        from long_subscription import duplicates,patch
+        rows=[dict(pitch=p,start=float(i),end=i+.9,velocity=35)
+              for i,p in enumerate([60,62,64,67,60,62,64,67])]
+        rows.append(dict(pitch=36,start=4.,end=8.,velocity=29))
+        issues=duplicates(rows)
+        self.assertEqual(issues[0]["indices"],[4,5,6,7])
+        changed=patch(rows,[{"index":6,"pitch":65}],issues)
+        self.assertEqual(duplicates(changed),[])
+        self.assertEqual(rows[6]["pitch"],64)
+        self.assertEqual(changed[6]["pitch"],65)
+        self.assertEqual([x for i,x in enumerate(changed) if i!=6],
+                         [x for i,x in enumerate(rows) if i!=6])
+        with self.assertRaises(ValueError):patch(rows,[{"index":8,"pitch":38}],issues)
+        with self.assertRaises(ValueError):patch(rows,[{"index":0,"pitch":61}],issues)
+
+    def test_sustain_crossing_and_same_key_overlap(self):
+        from long_subscription import validate_rows
+        prefix=[dict(pitch=60,start=96.,end=104.,velocity=35)]
+        new=[dict(pitch=64,start=102.,end=109.,velocity=34),
+             dict(pitch=36,start=100.,end=104.,velocity=28),
+             dict(pitch=62,start=195.,end=199.,velocity=34)]
+        self.assertEqual(len(validate_rows(new,300,100,200,prefix)),4)
+        new[0]["pitch"]=60
+        with self.assertRaisesRegex(ValueError,"Overlapping same piano key"):
+            validate_rows(new,300,100,200,prefix)
+
+    def test_checkpoint_recovery_without_replanning(self):
+        from long_subscription import compose,PLAN,PASSAGE,spans
+        from unittest.mock import patch
+        from pathlib import Path
+        import tempfile, json, sys
+        from types import SimpleNamespace
+        seconds=300
+        intervals=spans(seconds)
+        calls=[]
+        # Distinct long-form fixture, not claimed as real musical output.
+        patterns=[[60,62,64,65,67],[67,65,62,64,60],[62,67,64,62,65]]
+        def notes(k):
+            start,end=intervals[k]
+            return [dict(pitch=p,start=start+i*(end-start-5)/4,
+                         end=start+i*(end-start-5)/4+1.,velocity=35)
+                    for i,p in enumerate(patterns[k])]
+        def query(brief,schema,secs,bpm):
+            if schema==PLAN:
+                calls.append("plan")
+                return {k:"fixture" for k in PLAN["required"]}
+            self.assertEqual(schema,PASSAGE)
+            k=sum(x=="passage" for x in calls)
+            calls.append("passage")
+            if k==1:raise RuntimeError("simulated subscription unavailable")
+            return {"notes":notes(0 if k==0 else k-1),"harmonic_context":"fixture harmony"}
+        def writer(data,path,seconds,bpm):
+            path.write_bytes(b"test-only-midi-placeholder")
+        with tempfile.TemporaryDirectory() as d:
+            folder=Path(d)
+            with patch.dict(sys.modules,{"pretty_midi":SimpleNamespace(Note=lambda v,p,s,e:SimpleNamespace(velocity=v,pitch=p,start=s,end=e))}), \
+                 patch("long_subscription.review_continuity",return_value=[]), \
+                 patch("long_subscription.write_score",side_effect=writer):
+                with self.assertRaisesRegex(RuntimeError,"simulated subscription"):
+                    compose(folder,seconds,60,"fixture",query=query)
+                saved=json.loads((folder/"long_composition.json").read_text())
+                self.assertEqual(saved["accepted"],1)
+                self.assertEqual(saved["notes"],notes(0))
+                target=compose(folder,seconds,60,"fixture",query=query)
+                self.assertTrue(target.is_file())
+                final=json.loads((folder/"long_composition.json").read_text())
+                self.assertEqual(final["accepted"],3)
+                self.assertEqual(final["notes"][:5],saved["notes"])
+                self.assertEqual(calls.count("plan"),1)
+                with self.assertRaisesRegex(ValueError,"different musical request"):
+                    compose(folder,seconds,60,"changed request",query=query)
+
 if __name__=="__main__":unittest.main()
 
