@@ -251,9 +251,19 @@ def melodic_similarity(a,b):
     keys=a.keys()|b.keys()
     return sum(min(a.get(k,0),b.get(k,0)) for k in keys)/sum(max(a.get(k,0),b.get(k,0)) for k in keys)
 def get_loop(nature):
-    candidates=sorted((ROOT/"nature"/nature).rglob("*.wav"))
-    if not candidates:raise RuntimeError("Missing nature recording: "+nature)
-    path=candidates[int(hashlib.sha256((creative_seed+":"+str(musical_v)+":"+nature).encode()).hexdigest(),16)%len(candidates)]
+    selection=json.loads(os.environ.get("AURALUNA_NATURE_SELECTION","{}"))
+    if nature in selection:
+        identity=selection[nature]
+        if not isinstance(identity,str) or len(identity)!=64 or any(c not in "0123456789abcdef" for c in identity):
+            raise RuntimeError("Invalid nature recording identity")
+        path=ROOT/"nature"/nature/(identity+".wav")
+        if not path.is_file():raise RuntimeError("Selected nature recording unavailable: "+nature)
+        with path.open("rb") as source:
+            if hashlib.file_digest(source,"sha256").hexdigest()!=identity:raise RuntimeError("Selected nature recording checksum mismatch: "+nature)
+    else:
+        candidates=sorted((ROOT/"nature"/nature).rglob("*.wav"))
+        if not candidates:raise RuntimeError("Missing nature recording: "+nature)
+        path=candidates[int(hashlib.sha256((creative_seed+":"+str(musical_v)+":"+nature).encode()).hexdigest(),16)%len(candidates)]
     x,s=sf.read(path,dtype="float32",always_2d=True)
     if s!=SR:
         g=math.gcd(s,SR);x=resample_poly(x,SR//g,s//g,axis=0)
@@ -641,8 +651,8 @@ for v in range(1,a.variations+1):
             if not len(x):return
             ix=np.arange(pos,pos+len(x))
             for index,(name,loop) in enumerate(loops.items()):
-                modulation=(1+.035*np.sin(2*np.pi*ix/(SR*(97+index*23)))).astype(np.float32)
-                contribution=loop[ix%len(loop)]*modulation[:,None]*(10**(layers[name]/20)/layer_scale)
+                # Preserve the field recording's own natural dynamics.
+                contribution=loop[ix%len(loop)]*(10**(layers[name]/20)/layer_scale)
                 if name in nature_writers:nature_writers[name].write(contribution)
                 x+=contribution
             if eq_enabled:
@@ -977,7 +987,7 @@ for v in range(1,a.variations+1):
     if any(x.get("status")=="review_required" for x in quality["render_review"].values()):
         quality["warnings"].append("Automated render review found remaining musical concerns; audition before publication.")
     quality["individual_track_diagnostics"]={k:x.get("track_quality",{}) for k,x in state["sections"].items() if k.startswith(f"{v}:")}
-    quality["recorded_layers"]={"bansuri":"original-pitch recorded excerpts; repetition possible" if instruments and "bansuri" in instruments.split(",") else None,"nature":"crossfaded recordings with varied starting phase and gentle level variation" if layers else None}
+    quality["recorded_layers"]={"bansuri":"original-pitch recorded excerpts; repetition possible" if instruments and "bansuri" in instruments.split(",") else None,"nature":"crossfaded real recordings with varied starting phase; no synthetic amplitude modulation" if layers else None}
     quality["tuning"]={"mode":a.tuning,"pitch_ratio":pitch_ratio,"nominal_a4_hz":440*pitch_ratio if mood else None,"nominal_c5_hz":440*2**(3/12)*pitch_ratio if mood else None,"scope":"Instrument mix only; recorded sources may deviate from concert pitch. Nature sounds unchanged."}
     quality["export"]={"format":a.format,"codec":"AAC-LC" if a.format=="m4a" else a.format.upper(),"encoding_mode":("vbr" if a.aac_mode=="vbr" else "target_bitrate") if a.format=="m4a" else "standard","vbr_quality":1.5 if a.format=="m4a" and a.aac_mode=="vbr" else None,"target_kbps":(192 if a.aac_mode=="balanced" else 256) if a.format=="m4a" and a.aac_mode!="vbr" else 320 if a.format=="mp3" else None,"file_bytes":temp.stat().st_size,"average_file_kbps":temp.stat().st_size*8/(a.seconds*1000)}
     if eq_enabled:
@@ -997,6 +1007,7 @@ for v in range(1,a.variations+1):
     quality["composition_seed"]=creative_seed if a.engine in ("fast","studio","trained") else None
     quality["stems"]={"available":[p.name for p in sorted(folder.glob("stem_*.flac"))],"scope":"Individual instrument and nature tracks before shared mastering. Nature tracks include their original layer gain and timing."}
     quality["nature_layers_db"]=layers
+    quality["nature_recordings"]=json.loads(os.environ.get("AURALUNA_NATURE_SELECTION","{}"))
     quality["nature_mix_normalization"]=layer_scale
     if longest_quiet>20*SR:quality["warnings"].append("Extended quiet passage; listen to verify it is intentional.")
     if stats["limited_samples"]>stats["samples"]*.01:quality["warnings"].append("Frequent peak limiting; review dynamics.")
