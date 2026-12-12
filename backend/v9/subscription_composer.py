@@ -2,6 +2,52 @@
 import os, json, shutil, subprocess, tempfile, math
 from pathlib import Path
 
+def melodic_identity(notes):
+    """Transposition-invariant upper-line fingerprint; independent of render tone."""
+    from collections import Counter
+    groups=[]
+    for n in sorted((n for n in notes if n.pitch>=60),key=lambda n:(n.start,-n.pitch)):
+        if not groups or n.start-groups[-1][0].start>.08:groups.append([])
+        groups[-1].append(n)
+    line=[max(g,key=lambda n:n.pitch) for g in groups]
+    intervals=[b.pitch-a.pitch for a,b in zip(line,line[1:])]
+    return {"opening":[n.pitch for n in line[:12]],"intervals":intervals,
+            "grams":Counter(tuple(intervals[i:i+5]) for i in range(max(0,len(intervals)-4)))}
+
+def melody_similarity(a,b):
+    # Multiset overlap plus opening similarity, to catch transposed copies
+    # and repeated themes even if accompaniment or overall tempo changes.
+    from difflib import SequenceMatcher
+    ga,gb=a["grams"],b["grams"]
+    overlap=sum((ga&gb).values())
+    coverage=overlap/max(1,min(sum(ga.values()),sum(gb.values())))
+    ia,ib=a["intervals"],b["intervals"]
+    opening=SequenceMatcher(None,ia[:16],ib[:16],autojunk=False).ratio() if min(len(ia),len(ib))>=10 else 0.
+    return {"motif_coverage":coverage,"opening_similarity":opening,
+            "duplicate":bool((min(len(ia),len(ib))>=10 and coverage>=.65) or (min(len(ia),len(ib))>=12 and opening>=.90 and coverage>=.35))}
+
+def recent_melodies(target,limit=80):
+    import pretty_midi
+    paths=sorted((p for p in target.parent.parent.glob("*/chatgpt_score.mid") if p!=target),key=lambda p:p.stat().st_mtime,reverse=True)
+    history=[]
+    for path in paths[:limit]:
+        try:
+            score=pretty_midi.PrettyMIDI(str(path))
+            identity=melodic_identity([n for t in score.instruments if not t.is_drum for n in t.notes])
+            if len(identity["intervals"])>=10:history.append((path.parent.name,identity))
+        except (OSError,ValueError,EOFError,IndexError):continue
+    return history
+
+def creative_direction(job,attempt,history):
+    import hashlib,random
+    rng=random.Random(int(hashlib.sha256(f"{job}:{attempt}".encode()).hexdigest()[:16],16))
+    key=rng.choice(("C major","D major","F major","G major","A minor","D minor","E minor","G Mixolydian","D Dorian","F Lydian"))
+    contour=rng.choice(("slow rising question then descending answer","descending opening with a gently rising response","arch-shaped lyrical phrase","sustained opening tone followed by small moving steps","two related asymmetrical phrases"))
+    harmony=rng.choice(("common-tone chord movement","gentle plagal movement","slow relative-major/minor colour changes","modal suspended and added-sixth harmonies","stepwise bass with common upper tones"))
+    opening=rng.choice(("single singing note with a delayed bass response","two soft melody notes over a sustained bass","quiet broken fifth leading into a legato line","melody enters over a held inner voice"))
+    avoid=[h["opening"] for _,h in history[:12]]
+    return f"New original song identity (creative seed {job}:{attempt}). Suggested tonal centre: {key}. Phrase contour: {contour}. Harmony approach: {harmony}. Opening texture: {opening}. Treat these as creative directions, not rigid templates; explicit user musical preferences take precedence. Do not reproduce or transpose these earlier opening melodies (MIDI pitches): {avoid}. Invent a genuinely new upper line, not just new accompaniment."
+
 def codex_command(prompt,seconds,bpm,work,feedback="",previous=None):
     exe=shutil.which("codex") or next((str(p) for p in [Path("/opt/homebrew/bin/codex"),Path("/usr/local/bin/codex")] if p.is_file()),None)
     if not exe:raise RuntimeError("Install Codex CLI and run codex login with ChatGPT first")
@@ -239,7 +285,7 @@ def repair_repeated_melody(notes,seconds,bpm):
     for n,p in zip(notes,original):n.pitch=p
     return []
 
-def write_score(data,path,seconds,bpm):
+def write_score(data,path,seconds,bpm,history=None):
     import pretty_midi as pm
     rows=data["notes"]
     if not isinstance(rows,list) or not 1<=len(rows)<=seconds*3.5:raise ValueError("Invalid composition note count")
@@ -266,6 +312,14 @@ def write_score(data,path,seconds,bpm):
     if concerns:raise ValueError("Melody continuity: "+"; ".join(concerns))
     expression=musical_expression_review(track.notes,seconds)
     if expression["concerns"]:raise ValueError("Musical expression: "+"; ".join(expression["concerns"]))
+    if history is not None:
+        identity=melodic_identity(track.notes)
+        comparisons=[dict(job=job,**melody_similarity(identity,old)) for job,old in history]
+        duplicates=[x for x in comparisons if x["duplicate"]]
+        if duplicates:
+            closest=max(duplicates,key=lambda x:x["motif_coverage"])
+            raise ValueError(f"Cross-song similarity: previous song {closest['job']} has {closest['motif_coverage']:.0%} matching interval motifs; invent a new melody and phrase contour, not a transposition")
+        expression["cross_song_review"]={"compared":len(comparisons),"maximum_motif_coverage":max((x["motif_coverage"] for x in comparisons),default=0.),"status":"passed","scope":"Symbolic interval fingerprints; not proof of perceptual uniqueness"}
     midi.instruments.append(track)
     tmp=path.with_suffix(".tmp.mid");midi.write(str(tmp));os.replace(tmp,path)
     expression["local_motif_repairs"]=repairs
