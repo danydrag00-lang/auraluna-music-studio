@@ -915,6 +915,43 @@ for v in range(1,a.variations+1):
                 if opening["status"]=="passed" and loud_min<=out_lufs<=loud_max and tp<=true_peak_limit and out_range<=8 and not audit["events"]:
                     accepted=True
                     break
+        # Short reference masters: use bounded two-pass loudness normalization
+        # after opening repair, rather than repeating the same peak-limited gain.
+        if reference_master and a.seconds<=60 and not accepted:
+            def loudnorm_measure(path,base,target_peak):
+                af=(base+"," if base else "")+f"loudnorm=I={target_lufs}:TP={target_peak}:LRA=8:print_format=json"
+                proc=subprocess.run(["ffmpeg","-hide_banner","-nostats","-v","info","-i",str(path),"-af",af,"-f","null","-"],capture_output=True,text=True)
+                if proc.returncode:raise RuntimeError("Shorts loudness analysis failed")
+                matches=re.findall(r'\{[^{}]*"input_i"[^{}]*\}',proc.stderr,re.S)
+                if not matches:raise RuntimeError("Missing Shorts loudness measurement")
+                values=json.loads(matches[-1])
+                for key in ("input_i","input_tp","input_lra","input_thresh","target_offset"):
+                    if not math.isfinite(float(values[key])):raise RuntimeError("Non-finite Shorts loudness measurement")
+                return values
+            for short_repair in range(3):
+                opening=opening_review(temp)
+                for event in opening.get("peak_note_events",[]):
+                    t=event["seconds"]
+                    opening_peak_envelopes[t]=min(18.,opening_peak_envelopes.get(t,0.)+event["attenuation_db"])
+                if opening["relative_to_body_peak_db"]>6:
+                    opening_correction_db=min(18.,opening_correction_db+max(1.,opening["relative_to_body_peak_db"]-5.))
+                hold=min(5.,a.seconds*.2);tail=min(12.,a.seconds*.45)
+                intro=f"volume='pow(10,-{opening_correction_db:.3f}*max(0,min(1,({tail:.3f}-t)/{max(.1,tail-hold):.3f}))/20)':eval=frame"
+                base="acompressor=threshold=0.04:ratio=1.5:attack=45:release=1200:knee=4:detection=rms:link=maximum,"+intro
+                if opening_peak_envelopes:base+=","+opening_peak_filter(opening_peak_envelopes)
+                target_peak=max(-5.,true_peak_limit-.8-short_repair*.5)
+                vals=loudnorm_measure(intermediate,base,target_peak)
+                norm=f"loudnorm=I={target_lufs}:TP={target_peak}:LRA=8:measured_I={float(vals['input_i'])}:measured_TP={float(vals['input_tp'])}:measured_LRA={float(vals['input_lra'])}:measured_thresh={float(vals['input_thresh'])}:offset={float(vals['target_offset'])}:linear=true:print_format=summary"
+                filters=base+","+norm+",aresample=48000"
+                run(["ffmpeg","-y","-loglevel","error","-i",str(intermediate),"-af",filters,*codec,str(temp)],folder/"export.log")
+                out_lufs,tp,out_range=measure_audio(temp)
+                opening=opening_review(temp)
+                audit=review_sleep_master(temp,SR)
+                local_repairs.append({"shorts_two_pass":short_repair+1,"lufs":out_lufs,"peak_dbtp":tp,"range_lu":out_range,"opening":opening["status"],"after_events":audit["events"]})
+                print(f"Shorts two-pass repair {short_repair+1}: {out_lufs:.1f} LUFS, {tp:.1f} dBTP, opening {opening['status']}",flush=True)
+                if opening["status"]=="passed" and loud_min<=out_lufs<=loud_max and tp<=true_peak_limit and out_range<=8 and not audit["events"]:
+                    accepted=True
+                    break
         if tp>true_peak_limit:raise RuntimeError(f"Encoded audio exceeds true-peak ceiling after bounded post-limiter retries: {tp:.1f} dBTP (limit {true_peak_limit:.1f}); lossless source retained")
         normalization={"target_lufs":target_lufs,"input_lufs":source_lufs,"input_true_peak_dbtp":source_peak,"input_range_lu":source_range,"applied_gain_db":gain,"pre_encode_true_peak_budget_dbtp":pre_peak-codec_padding_db,"post_limiter_padding_db":codec_padding_db,"peak_constrained":gain<(target_lufs-adjusted_lufs)-0.05,"verified_true_peak_dbtp":tp,"limiter_oversampling":4,"encoding_attempts":sum(x["encoding_attempts"] for x in dynamics),"dynamics_revisions":dynamics,"local_repairs":local_repairs,"dynamics_gate_passed":accepted}
         # Retain lossless source until final release succeeds, for diagnosis/resume.
