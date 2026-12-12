@@ -100,9 +100,16 @@ def section_progress(log):
 def production_progress(log):
     """Separate master score composition from audio rendering; never report synthetic completion."""
     score=render=None
+    phase=None
+    authenticated=False
     try:
         with log.open(errors="replace") as stream:
             for line in stream:
+                if "Subscription authenticated;" in line:authenticated=True
+                if "Master composition planning" in line:phase="master composition planning"
+                if "Composing continuation" in line:phase="composing"
+                if "Correcting continuation" in line:phase="correcting composition"
+                if "Continuous acoustic rendering:" in line:phase="continuous acoustic rendering"
                 m=re.search(r"Master score: continuation (\d+)/(\d+) saved",line)
                 if m:score=tuple(map(int,m.groups()))
                 m=re.search(r"Variation 1: section (\d+)/(\d+) saved",line)
@@ -113,15 +120,46 @@ def production_progress(log):
         return dict(phase="mastering" if done>=total else "rendering",completedSections=done,totalSections=total,progress=min(95,60+35*done/max(1,total)))
     if score:
         done,total=score
-        return dict(phase="preparing audio" if done>=total else "composing",completedSections=done,totalSections=total,progress=min(60,60*done/max(1,total)))
-    return dict(phase="initialising",progress=0)
+        return dict(phase=(phase if phase else ("preparing audio" if done>=total else "composing")),completedSections=done,totalSections=total,progress=min(60,60*done/max(1,total)),subscriptionAuthenticated=authenticated)
+    return dict(phase=phase or "initialising",progress=0,subscriptionAuthenticated=authenticated)
 
 def run_job(r,prompt="",profile=None,resume=0):
     global PROCESS
     try:
         log=ROOT/"logs"/(r["job"]+".log")
         with log.open("a" if resume else "w") as f:
-            if r.get("subscription_composer"):
+            if r.get("subscription_composer") and r["seconds"]>60:
+                from long_subscription import DURATIONS
+                if r["seconds"] not in DURATIONS:raise ValueError("Unsupported continuous duration")
+                target=ROOT/"jobs"/r["job"]/"chatgpt_score.mid"
+                with LOCK:
+                    if STATE["state"]=="STOPPING":
+                        STATE.update(state="CANCELLED",phase="cancelled");return
+                    STATE.update(phase="master composition planning",progress=2)
+                    PROCESS=subprocess.Popen([sys.executable,str(ENGINE/"long_subscription.py"),
+                        "--folder",str(target.parent),"--seconds",str(r["seconds"]),
+                        "--bpm",str(r["bpm"]),"--prompt",prompt],
+                        env=ENV,stdout=f,stderr=subprocess.STDOUT,start_new_session=True)
+                stop_deadline=None
+                while PROCESS.poll() is None:
+                    with LOCK:stopping=STATE["state"]=="STOPPING"
+                    if stopping:
+                        import signal
+                        if stop_deadline is None:stop_deadline=time.monotonic()+5
+                        if time.monotonic()>=stop_deadline:
+                            try:os.killpg(PROCESS.pid,signal.SIGKILL)
+                            except ProcessLookupError:pass
+                    time.sleep(.25)
+                code=PROCESS.returncode
+                with LOCK:
+                    PROCESS=None
+                    if STATE["state"]=="STOPPING":
+                        STATE.update(state="CANCELLED",phase="cancelled");return
+                if code or not target.is_file() or not (target.parent/"composition_report.json").is_file():
+                    raise RuntimeError(failure_reason(r["job"],code))
+                r["chatgpt_score"]=True
+                with LOCK:STATE.update(phase="master score accepted; preparing acoustic timeline",progress=60)
+            elif r.get("subscription_composer"):
                 from subscription_composer import codex_command,write_score,apply_melody_edits
                 import tempfile
                 target=ROOT/"jobs"/r["job"]/"chatgpt_score.mid"
@@ -202,7 +240,7 @@ def run_job(r,prompt="",profile=None,resume=0):
                 if STATE["state"]=="STOPPING":
                     STATE["state"]="CANCELLED";return
                 STATE.update(phase="rendering",progress=45 if r.get("subscription_composer") else 0)
-                PROCESS=subprocess.Popen(command(r,70),env=dict(ENV,AURALUNA_RESUME_ATTEMPT=str(resume),AURALUNA_CHATGPT_SCORE="1" if r.get("chatgpt_score") else "0",AURALUNA_SLEEP_TOUCH=(profile or {}).get("touch","gentle"),AURALUNA_SLEEP_DENOISE=(profile or {}).get("denoise","off"),AURALUNA_SLEEP_REVERB=(profile or {}).get("reverb","off")),stdout=f,stderr=subprocess.STDOUT,start_new_session=True)
+                PROCESS=subprocess.Popen(command(r,70),env=dict(ENV,AURALUNA_RESUME_ATTEMPT=str(resume),AURALUNA_CHATGPT_SCORE="1" if r.get("chatgpt_score") else "0",AURALUNA_CONTINUOUS_SUBSCRIPTION="1" if r.get("subscription_composer") and r["seconds"]>60 else "0",AURALUNA_SLEEP_TOUCH=(profile or {}).get("touch","gentle"),AURALUNA_SLEEP_DENOISE=(profile or {}).get("denoise","off"),AURALUNA_SLEEP_REVERB=(profile or {}).get("reverb","off")),stdout=f,stderr=subprocess.STDOUT,start_new_session=True)
             code=PROCESS.wait()
         with LOCK:
             if STATE["state"]=="STOPPING":STATE["state"]="CANCELLED"
@@ -225,14 +263,14 @@ def run_job(r,prompt="",profile=None,resume=0):
             STATE["finished"]=time.monotonic()
 HTML="""<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>Auraluna Local Studio</title><style>
 body{background:#101014;color:#eee;font:16px system-ui;max-width:720px;margin:60px auto;padding:20px}textarea,select,button{font:inherit;border:1px solid #555;border-radius:9px;padding:12px;color:#eee;background:#202025}textarea{width:95%;min-height:100px}button{background:#a51e40;cursor:pointer;margin:12px 8px 12px 0}button:disabled{opacity:.45}pre{white-space:pre-wrap;color:#aaa;font-size:12px;max-height:220px;overflow:auto}a{color:#ff8eab}audio{width:100%}
-</style><h1>Auraluna Music Studio</h1><p>Local studio · Reference wind-down piano · no paid API</p><p>Experimental solo Steinway deep sleep. Prompts must describe quiet piano sleep music; other instruments and ambience are not supported in this release.</p><textarea id=p>Soft acoustic wind-down piano at 60 BPM, sparse legato notes, warm middle register, no repeating melodic hooks or metallic ringing</textarea><p><label>Duration <select id=d><option value=30>30-second test</option><option value=60>1 minute</option><option value=300>5 minutes</option><option value=900>15 minutes</option><option value=1800>30 minutes (experimental)</option><option value=3600>60 minutes (experimental)</option></select></label></p><p><label>Piano touch <select id=touch><option value=auto>Automatic from prompt</option><option value=gentle>Soft acoustic piano</option><option value=expressive>Natural expressive piano</option></select></label></p><p><label>Noise reduction <select id=nr><option value=off>Off (natural piano)</option><option value=gentle>Gentle</option></select></label></p><p><label>Reverb <select id=rv><option value=off>Natural dry piano</option><option value=soft>Soft room</option><option value=warm>Warm room</option></select></label></p><h2>Composer</h2><p><label>Composition source <select id=source><option value=neural>Existing trained composer</option><option value=subscription>ChatGPT Plus — automatic (Codex)</option><option value=chatgpt>Import existing MIDI</option></select></label></p><section id=subscription hidden><p>Automatic composition and local rendering. Initial Codex CLI installation and ChatGPT sign-in required. Currently 30-second and 1-minute tests only. No paid API fallback.</p><p>Subscription-only preference saved: no paid API fallback. Keep paid credit balance at zero and automatic credit reload disabled in your ChatGPT account. Billing settings are not independently verified by Auraluna.</p></section><section id=chatgpt hidden><p>Compose in your existing ChatGPT conversation, then upload its original MIDI score. No API key or additional OpenAI charges. This is a manual transfer, not a connection to your subscription.</p><button id=brief type=button>Copy ChatGPT composition request</button><p><input id=score type=file accept=".mid,.midi,audio/midi"></p><p id=score-status></p></section><button id=g>Generate Music</button><button id=c>Stop</button><button id=resume disabled>Resume saved production</button><p id=s>Ready</p><p id=profile></p><p id=timing aria-live="polite">Elapsed: —</p><progress id=progress max=100 value=0 style="width:100%"></progress><div id=o></div><pre id=l></pre><hr><h2>My Music Library</h2><button id=refresh>Refresh library</button><p id=library-status>Loading saved music…</p><div id=library></div><script>
+</style><h1>Auraluna Music Studio</h1><p>Local studio · Reference wind-down piano · no paid API</p><p>Experimental solo Steinway deep sleep. Prompts must describe quiet piano sleep music; other instruments and ambience are not supported in this release.</p><textarea id=p>Soft acoustic wind-down piano at 60 BPM, sparse legato notes, warm middle register, no repeating melodic hooks or metallic ringing</textarea><p><label>Duration <select id=d><option value=30>30-second test</option><option value=60>1 minute</option><option value=300>5 minutes</option><option value=900>15 minutes</option><option value=1800>30 minutes (experimental)</option><option value=3600>60 minutes (experimental)</option></select></label></p><p><label>Piano touch <select id=touch><option value=auto>Automatic from prompt</option><option value=gentle>Soft acoustic piano</option><option value=expressive>Natural expressive piano</option></select></label></p><p><label>Noise reduction <select id=nr><option value=off>Off (natural piano)</option><option value=gentle>Gentle</option></select></label></p><p><label>Reverb <select id=rv><option value=off>Natural dry piano</option><option value=soft>Soft room</option><option value=warm>Warm room</option></select></label></p><h2>Composer</h2><p><label>Composition source <select id=source><option value=neural>Existing trained composer</option><option value=subscription>ChatGPT Plus — automatic (Codex)</option><option value=chatgpt>Import existing MIDI</option></select></label></p><section id=subscription hidden><p>Automatic composition and local rendering. Initial Codex CLI installation and ChatGPT sign-in required. 30-second and 1-minute legacy tests; 5–60-minute continuous composition is experimental and requires local validation. Long-form currently uses natural dry piano only. No paid API fallback.</p><p>Subscription-only preference saved: no paid API fallback. Keep paid credit balance at zero and automatic credit reload disabled in your ChatGPT account. Billing settings are not independently verified by Auraluna.</p></section><section id=chatgpt hidden><p>Compose in your existing ChatGPT conversation, then upload its original MIDI score. No API key or additional OpenAI charges. This is a manual transfer, not a connection to your subscription.</p><button id=brief type=button>Copy ChatGPT composition request</button><p><input id=score type=file accept=".mid,.midi,audio/midi"></p><p id=score-status></p></section><button id=g>Generate Music</button><button id=c>Stop</button><button id=resume disabled>Resume saved production</button><p id=s>Ready</p><p id=profile></p><p id=timing aria-live="polite">Elapsed: —</p><progress id=progress max=100 value=0 style="width:100%"></progress><div id=o></div><pre id=l></pre><hr><h2>My Music Library</h2><button id=refresh>Refresh library</button><p id=library-status>Loading saved music…</p><div id=library></div><script>
 const token="__TOKEN__",q=id=>document.getElementById(id);
 async function api(path,body){let r=await fetch(path,{method:body===undefined?'GET':'POST',headers:{'Content-Type':'application/json','X-Auraluna-Token':token},...(body===undefined?{}:{body:JSON.stringify(body)})});let j=await r.json();if(!r.ok)throw Error(r.status===403?'Session expired. Refresh this page to reconnect.':j.error||'Request failed');return j}
 let last='';
 async function loadLibrary(){try{const j=await api('/library');q('library-status').textContent=j.items.length+' verified saved productions';const rows=j.items.map(t=>{const row=document.createElement('section');row.style.cssText='border-bottom:1px solid #444;padding:16px 0';const h=document.createElement('strong');h.textContent='Deep Sleep Piano · '+fmt(t.seconds);const detail=document.createElement('p');detail.textContent=new Date(t.created*1000).toLocaleString()+' · '+(t.bytes/1e6).toFixed(1)+' MB'+(typeof t.elapsed==='number'?' · Generated in '+fmt(t.elapsed):'');const desc=document.createElement('p');desc.textContent=(t.prompt||'Previously generated music')+' · ID '+t.job;const a=document.createElement('audio');a.controls=true;a.preload='none';a.src='/audio/'+t.job;const b=document.createElement('a');b.href=a.src;b.download='auraluna-'+t.job+'.m4a';b.textContent='Download music';row.append(h,detail,desc,a,b);return row});q('library').replaceChildren(...rows)}catch(e){q('library-status').textContent=e.message}}
 q('refresh').onclick=loadLibrary;
 const fmt=n=>{n=Math.max(0,Math.floor(n));return [Math.floor(n/3600),Math.floor(n%3600/60),n%60].map(x=>String(x).padStart(2,'0')).join(':')};
-async function poll(){try{let j=await api('/status');q('s').textContent=j.state+(j.error?' · '+j.error:'')+(j.job?' · ID '+j.job:'');q('g').disabled=['RUNNING','STOPPING'].includes(j.state);q('c').disabled=j.state!=='RUNNING';q('resume').disabled=!j.resumable||!['FAILED','CANCELLED'].includes(j.state);q('l').textContent=j.log||'';q('profile').textContent=j.profile?'Applied profile: '+j.profile.bpm+' BPM · '+j.profile.touch+' touch · noise reduction: '+j.profile.denoise+' · reverb: '+j.profile.reverb+' · '+j.profile.brief:'';q('timing').textContent='Elapsed: '+(j.elapsed==null?'—':fmt(j.elapsed))+(j.phase?' · '+j.phase:'')+(j.totalSections?' · '+j.completedSections+'/'+j.totalSections:'')+(j.composeAttempt?' · Composition attempt '+j.composeAttempt+'/'+j.composeAttempts:'')+(j.revisionFeedback?' · '+j.revisionFeedback:'');q('progress').value=j.state==='COMPLETE'?100:(j.progress||0);if(j.state==='COMPLETE'&&last!==j.job){last=j.job;let a=document.createElement('audio');a.controls=true;a.src='/audio/'+j.job;let b=document.createElement('a');b.href=a.src;b.download='auraluna-'+j.job+'.m4a';b.textContent='Download music';q('o').replaceChildren(a,b);await loadLibrary();}}catch(e){q('s').textContent=e.message}}
+async function poll(){try{let j=await api('/status');q('s').textContent=j.state+(j.error?' · '+j.error:'')+(j.job?' · ID '+j.job:'');q('g').disabled=['RUNNING','STOPPING'].includes(j.state);q('c').disabled=j.state!=='RUNNING';q('resume').disabled=!j.resumable||!['FAILED','CANCELLED'].includes(j.state);q('resume').textContent=j.state==='FAILED'?'Retry from checkpoint':'Resume saved production';q('l').textContent=j.log||'';q('profile').textContent=j.profile?'Applied profile: '+j.profile.bpm+' BPM · '+j.profile.touch+' touch · noise reduction: '+j.profile.denoise+' · reverb: '+j.profile.reverb+' · '+j.profile.brief:'';q('timing').textContent='Elapsed: '+(j.elapsed==null?'—':fmt(j.elapsed))+(j.phase?' · '+j.phase:'')+(j.totalSections?' · '+j.completedSections+'/'+j.totalSections:'')+(j.composeAttempt?' · Composition attempt '+j.composeAttempt+'/'+j.composeAttempts:'')+(j.revisionFeedback?' · '+j.revisionFeedback:'');q('progress').value=j.state==='COMPLETE'?100:(j.progress||0);if(j.state==='COMPLETE'&&last!==j.job){last=j.job;let a=document.createElement('audio');a.controls=true;a.src='/audio/'+j.job;let b=document.createElement('a');b.href=a.src;b.download='auraluna-'+j.job+'.m4a';b.textContent='Download music';q('o').replaceChildren(a,b);await loadLibrary();}}catch(e){q('s').textContent=e.message}}
 q('source').onchange=()=>{q('chatgpt').hidden=q('source').value!=='chatgpt';q('subscription').hidden=q('source').value!=='subscription'};
 q('brief').onclick=async()=>{const brief='Create an original solo acoustic piano MIDI file for Auraluna, '+q('d').value+' seconds, 60 BPM. Follow my uploaded deep sleep piano reference: C4–C5 melodic register, C2–C3 open bass, pentatonic/modal harmony, gentle legato, slowly changing chords, soft dynamics, no repeated hooks or abrupt pitch changes, natural phrasing with breathing spaces, no strong final cadence. Keep the entire piece continuous and original, not looped. Provide a downloadable .mid file, not code alone. My musical request: '+q('p').value;try{await navigator.clipboard.writeText(brief);q('score-status').textContent='Request copied. Paste into ChatGPT.'}catch(e){q('score-status').textContent=brief}};
 q('g').onclick=async()=>{q('g').disabled=true;try{const data={prompt:q('p').value,seconds:Number(q('d').value),denoise:q('nr').value,reverb:q('rv').value,touch:q('touch').value,source:q('source').value};if(data.source==='chatgpt'){const f=q('score').files[0];if(!f||f.size>1048576)throw Error('Select a MIDI file under 1 MB');const bytes=new Uint8Array(await f.arrayBuffer());let raw='';for(let i=0;i<bytes.length;i+=8192)raw+=String.fromCharCode(...bytes.subarray(i,i+8192));data.midi=btoa(raw)}await api('/generate',data);q('o').replaceChildren();await poll()}catch(e){q('s').textContent=e.message;q('g').disabled=false}};
@@ -311,7 +349,9 @@ class Handler(BaseHTTPRequestHandler):
                 source=data.get("source","neural")
                 if source not in ("neural","chatgpt","subscription"):raise ValueError("Invalid composition source")
                 if source=="subscription":
-                    if r["seconds"] not in (30,60):raise ValueError("Automatic subscription composer currently supports 30 or 60 seconds")
+                    from long_subscription import DURATIONS
+                    if r["seconds"] not in DURATIONS:raise ValueError("Unsupported automatic subscription duration")
+                    if r["seconds"]>60 and (profile["denoise"]!="off" or profile["reverb"]!="off"):raise ValueError("Long-form subscription beta requires dry piano and noise reduction off")
                     r["subscription_composer"]=True
                     profile["brief"]="Codex subscription composer; local acoustic rendering"
                 if source=="chatgpt":
