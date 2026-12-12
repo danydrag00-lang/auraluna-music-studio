@@ -317,13 +317,26 @@ def recovery_diagnosis(error):
     error=str(error).lower()
     blocked=("quota","rate limit","usage limit","allowance","no space left","permission denied","not signed in","login","api key","missing","not installed","no such file","checksum","modulenotfound","unauthorized")
     if any(x in error for x in blocked):return None
-    if any(x in error for x in ("true-peak","true peak","mastering","encoded audio","release verification")):
+    if any(x in error for x in ("true-peak","true peak","mastering","encoded audio","release verification","opening peak","master loudness","delivery tolerance")):
         return "Mastering/encoding failed; retry existing score through normal release checks"
     if any(x in error for x in ("composition rejected","melody continuity","musical expression","no shorts candidate","source midi too short","master plan","composition exceeded")):
         return "Composition validation or planning failed; rebuild unfinished score using saved checkpoints"
     if any(x in error for x in ("timeout","timed out","time limit","exited","overloaded instrument","temporarily unavailable","broken pipe")):
         return "Transient production failure; retry same job with existing checkpoints"
     return None
+
+def rebuild_rejected_composition(r,attempt):
+    """Archive only the current failed production; keep all verified music intact."""
+    folder=ROOT/"jobs"/r["job"]
+    if library_entry(r["job"]):raise RuntimeError("Refusing to rebuild verified music")
+    archive=folder/"recovery_archive"/f"attempt_{attempt}_{uuid.uuid4().hex[:8]}"
+    archive.mkdir(parents=True,exist_ok=False)
+    # Move the failed generation's own checkpoints, not shared assets or library jobs.
+    for entry in list(folder.iterdir()):
+        if entry.name=="recovery_archive":continue
+        shutil.move(str(entry),str(archive/entry.name))
+    r.pop("chatgpt_score",None)
+    return archive
 
 def run_with_recovery(r,prompt="",profile=None,resume=0):
     try:_recover_job(r,prompt,profile,resume)
@@ -332,14 +345,16 @@ def run_with_recovery(r,prompt="",profile=None,resume=0):
 
 def _recover_job(r,prompt="",profile=None,resume=0):
     """Bounded automatic recovery, within the same explicit job only."""
-    for auto_attempt in range(3):
+    for auto_attempt in range(4):
         run_job(r,prompt,profile,resume+auto_attempt)
         with LOCK:
             if STATE.get("job")!=r["job"] or STATE.get("state")!="FAILED":return
-            diagnosis=recovery_diagnosis(STATE.get("error",""))
-            if not diagnosis or auto_attempt==2:
+            error=STATE.get("error","")
+            diagnosis=recovery_diagnosis(error)
+            if not diagnosis or auto_attempt==3:
                 STATE.update(recoveryStatus="manual attention required",recoveryDiagnosis=diagnosis or "Unclassified or environment-related failure")
                 return
+            regenerate=auto_attempt>=1 and bool(r.get("subscription_composer")) and diagnosis.startswith(("Mastering/encoding","Composition validation"))
             STATE.update(state="RUNNING",phase="analysing failure and rebuilding",recoveryStatus="automatic recovery",recoveryDiagnosis=diagnosis,recoveryAttempt=auto_attempt+1,resume=resume+auto_attempt+1)
             STATE.pop("finished",None)
             STATE.pop("error",None)
@@ -351,6 +366,14 @@ def _recover_job(r,prompt="",profile=None,resume=0):
             if STATE.get("state")=="STOPPING":
                 STATE.update(state="CANCELLED",finished=time.monotonic(),phase="cancelled")
                 return
+            if regenerate:
+                try:
+                    archive=rebuild_rejected_composition(r,resume+auto_attempt+1)
+                    STATE.update(phase="regenerating rejected music",recoveryDiagnosis="Previous score failed quality checks; creating a new original score within this job",progress=0)
+                    r["recovery_feedback"]=str(error)[:1000]
+                except Exception as exc:
+                    STATE.update(state="FAILED",error=str(exc),finished=time.monotonic(),recoveryStatus="manual attention required")
+                    return
 
 def prepare_shorts_hook(target,r,prompt,history,log_stream):
     """One compact batch, checkpointed before developing a full score."""
@@ -396,6 +419,7 @@ def prepare_shorts_hook(target,r,prompt,history,log_stream):
 
 def run_job(r,prompt="",profile=None,resume=0):
     global PROCESS
+    if r.get("recovery_feedback"):prompt=prompt+"\nPrior rejected production: "+r["recovery_feedback"]+". Compose a fresh original melody with gentler attacks, controlled dynamics and natural phrasing; preserve the requested style and duration."
     try:
         folder=ROOT/"jobs"/r["job"]
         allowed={"chatgpt_score.mid"} if r.get("chatgpt_score") and not r.get("subscription_composer") else set()
@@ -540,7 +564,7 @@ def run_job(r,prompt="",profile=None,resume=0):
             STATE["finished"]=time.monotonic()
 HTML="""<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>Auraluna Local Studio</title><style>
 body{background:#101014;color:#eee;font:16px system-ui;max-width:720px;margin:60px auto;padding:20px}textarea,select,button{font:inherit;border:1px solid #555;border-radius:9px;padding:12px;color:#eee;background:#202025}textarea{width:95%;min-height:100px}button{background:#a51e40;cursor:pointer;margin:12px 8px 12px 0}button:disabled{opacity:.45}pre{white-space:pre-wrap;color:#aaa;font-size:12px;max-height:220px;overflow:auto}a{color:#ff8eab}audio{width:100%}
-</style><h1>Auraluna Music Studio</h1><p>Local studio · Reference wind-down piano · no paid API</p><p>Experimental Steinway deep sleep with optional recorded nature ambience. Select nature layers below; the composer writes the piano independently.</p><textarea id=p>Soft acoustic wind-down piano at 60 BPM, sparse legato notes, warm middle register, no repeating melodic hooks or metallic ringing</textarea><h2>Creation mode</h2><p><label>Choose format <select id=mode><option value=long>Long-form music</option><option value=short>Shorts music (30–60 seconds)</option></select></label></p><p id=mode-info>Generate a continuous long-form composition.</p><p><label>Duration <select id=d><option value=300>5 minutes</option><option value=1200>20 minutes (experimental)</option><option value=1800>30 minutes (experimental)</option><option value=3600>60 minutes (experimental)</option></select></label></p><p><label>Piano touch <select id=touch><option value=auto>Automatic from prompt</option><option value=gentle>Soft acoustic piano</option><option value=expressive>Natural expressive piano</option></select></label></p><p><label>Noise reduction <select id=nr><option value=auto>Automatic — preserve music</option><option value=gentle>Gentle</option><option value=off>Off (natural piano)</option></select></label></p><p><label>Speaker balance <select id=sb><option value=auto>Automatic left/right correction</option><option value=off>Original stereo balance</option></select></label></p><p><label>Acoustic enhancer <select id=enh><option value=auto>Automatic — natural clarity and body</option><option value=off>Off — original tone</option></select></label></p><p><label>Reverb <select id=rv><option value=off>Natural dry piano</option><option value=soft>Soft room</option><option value=warm>Warm room</option></select></label></p><h2>Nature sounds</h2><p>Select one or more real nature recordings. Auraluna automatically balances them with the rendered music; leave all unchecked for piano only.</p><div id=nature-controls></div><p style="color:#aaa;font-size:13px">Automatic adaptive mixing is enabled. Manual volume adjustment is optional.</p><h2>Composer</h2><p><label>Mastering <select id=master><option value=reference>Reference · −16 LUFS / −1.2 dBTP / 6.4 LU target (ChatGPT)</option><option value=sleep>Quiet sleep · −25 LUFS / −8 dBTP</option></select></label></p><p><label>Composition source <select id=source><option value=neural>Existing trained composer</option><option value=subscription>ChatGPT Plus — automatic (Codex)</option><option value=chatgpt>Import existing MIDI (render supplied melody)</option></select></label></p><section id=subscription hidden><p>Automatic composition and local rendering. Initial Codex CLI installation and ChatGPT sign-in required. Supports 30, 45 and 60 seconds in Shorts mode, and 5, 20, 30 and 60 minutes in long-form mode. Long-form is experimental; context-aware passages extend one new master score within the current job, never repeated audio loops or saved compositions. Longer requests may use more included Codex allowance. No paid API fallback.</p><p>Subscription-only preference saved: no paid API fallback. Keep paid credit balance at zero and automatic credit reload disabled in your ChatGPT account. Billing settings are not independently verified by Auraluna.</p></section><section id=chatgpt hidden><p>Compose in your existing ChatGPT conversation, then upload its original MIDI score. No API key or additional OpenAI charges. This is a manual transfer, not a connection to your subscription.</p><button id=brief type=button>Copy ChatGPT composition request</button><p><input id=score type=file accept=".mid,.midi,audio/midi"></p><p id=score-status></p></section><button id=g>Generate New Music</button><button id=c>Stop</button><button id=resume disabled>Resume / Retry same generation</button><p>New generations create fresh compositions. Unexpected recoverable failures are analysed and retried automatically (up to two recovery attempts) using the same job checkpoints. Stop pauses production intentionally. Your verified music library is preserved.</p><p id=s>Ready</p><p id=profile></p><p id=timing aria-live="polite">Elapsed: —</p><progress id=progress max=100 value=0 style="width:100%"></progress><div id=o></div><pre id=l></pre><hr><h2>My Music Library</h2><button id=refresh>Refresh library</button><p id=library-status>Loading saved music…</p><div id=library></div><script>
+</style><h1>Auraluna Music Studio</h1><p>Local studio · Reference wind-down piano · no paid API</p><p>Experimental Steinway deep sleep with optional recorded nature ambience. Select nature layers below; the composer writes the piano independently.</p><textarea id=p>Soft acoustic wind-down piano at 60 BPM, sparse legato notes, warm middle register, no repeating melodic hooks or metallic ringing</textarea><h2>Creation mode</h2><p><label>Choose format <select id=mode><option value=long>Long-form music</option><option value=short>Shorts music (30–60 seconds)</option></select></label></p><p id=mode-info>Generate a continuous long-form composition.</p><p><label>Duration <select id=d><option value=300>5 minutes</option><option value=1200>20 minutes (experimental)</option><option value=1800>30 minutes (experimental)</option><option value=3600>60 minutes (experimental)</option></select></label></p><p><label>Piano touch <select id=touch><option value=auto>Automatic from prompt</option><option value=gentle>Soft acoustic piano</option><option value=expressive>Natural expressive piano</option></select></label></p><p><label>Noise reduction <select id=nr><option value=auto>Automatic — preserve music</option><option value=gentle>Gentle</option><option value=off>Off (natural piano)</option></select></label></p><p><label>Speaker balance <select id=sb><option value=auto>Automatic left/right correction</option><option value=off>Original stereo balance</option></select></label></p><p><label>Acoustic enhancer <select id=enh><option value=auto>Automatic — natural clarity and body</option><option value=off>Off — original tone</option></select></label></p><p><label>Reverb <select id=rv><option value=off>Natural dry piano</option><option value=soft>Soft room</option><option value=warm>Warm room</option></select></label></p><h2>Nature sounds</h2><p>Select one or more real nature recordings. Auraluna automatically balances them with the rendered music; leave all unchecked for piano only.</p><div id=nature-controls></div><p style="color:#aaa;font-size:13px">Automatic adaptive mixing is enabled. Manual volume adjustment is optional.</p><h2>Composer</h2><p><label>Mastering <select id=master><option value=reference>Reference · −16 LUFS / −1.2 dBTP / 6.4 LU target (ChatGPT)</option><option value=sleep>Quiet sleep · −25 LUFS / −8 dBTP</option></select></label></p><p><label>Composition source <select id=source><option value=neural>Existing trained composer</option><option value=subscription>ChatGPT Plus — automatic (Codex)</option><option value=chatgpt>Import existing MIDI (render supplied melody)</option></select></label></p><section id=subscription hidden><p>Automatic composition and local rendering. Initial Codex CLI installation and ChatGPT sign-in required. Supports 30, 45 and 60 seconds in Shorts mode, and 5, 20, 30 and 60 minutes in long-form mode. Long-form is experimental; context-aware passages extend one new master score within the current job, never repeated audio loops or saved compositions. Longer requests may use more included Codex allowance. No paid API fallback.</p><p>Subscription-only preference saved: no paid API fallback. Keep paid credit balance at zero and automatic credit reload disabled in your ChatGPT account. Billing settings are not independently verified by Auraluna.</p></section><section id=chatgpt hidden><p>Compose in your existing ChatGPT conversation, then upload its original MIDI score. No API key or additional OpenAI charges. This is a manual transfer, not a connection to your subscription.</p><button id=brief type=button>Copy ChatGPT composition request</button><p><input id=score type=file accept=".mid,.midi,audio/midi"></p><p id=score-status></p></section><button id=g>Generate New Music</button><button id=c>Stop</button><button id=resume disabled>Resume / Retry same generation</button><p>New generations create fresh compositions. Unexpected recoverable failures are analysed and retried automatically (up to three recovery attempts) using the same job checkpoints. Stop pauses production intentionally. Your verified music library is preserved.</p><p id=s>Ready</p><p id=profile></p><p id=timing aria-live="polite">Elapsed: —</p><progress id=progress max=100 value=0 style="width:100%"></progress><div id=o></div><pre id=l></pre><hr><h2>My Music Library</h2><button id=refresh>Refresh library</button><p id=library-status>Loading saved music…</p><div id=library></div><script>
 const token="__TOKEN__",q=id=>document.getElementById(id);
 const longDurations=q('d').innerHTML;
 q('mode').onchange=()=>{const short=q('mode').value==='short';q('d').innerHTML=short?'<option value=30>30 seconds</option><option value=45>45 seconds</option><option value=60>60 seconds</option>':longDurations;q('mode-info').textContent=short?'Compose an original standalone short with a gentle immediate musical opening and natural ending. Audio only.':'Generate a continuous long-form composition.'};
