@@ -44,6 +44,32 @@ def main():
         assert metrics["terminal_noise_candidate"] and metrics["near_full_scale_fraction"]==0
         assert metrics["terminal_rms_dbfs"] < -80
         assert hashlib.sha256(f.read_bytes()).hexdigest()==rows[0]["id"]
+        # Continuous renderer: exercise real PCM mixing against the synthetic
+        # verified fixture, including a sustained note across a view boundary.
+        import pretty_midi as pm
+        from continuous_render import prepare,read_view,write_view
+        from reference_audio import compare
+        score=pm.PrettyMIDI(initial_tempo=60)
+        track=pm.Instrument(0)
+        track.notes=[pm.Note(38,48,0.,2.4),pm.Note(36,60,1.4,3.8),
+                     pm.Note(30,50,3.2,4.8)]
+        track.control_changes=[pm.ControlChange(64,100,1.8),pm.ControlChange(64,0,3.1)]
+        score.instruments.append(track)
+        midi=root/"master.mid";score.write(str(midi))
+        output=root/"output";output.mkdir()
+        master=prepare(score,midi,output,6,root)
+        a=read_view(master,0,3*e.SR)
+        b=read_view(master,2*e.SR,3*e.SR)
+        assert a.shape==(3*e.SR,2) and b.shape==a.shape
+        assert np.array_equal(a[2*e.SR:],b[:e.SR]),"PCM overlap differs"
+        assert np.max(np.abs(a[2*e.SR:]))>1e-5,"No audible cross-boundary sustain in fixture"
+        assert prepare(score,midi,output,6,root)==master,"Checkpoint not reusable"
+        pad=read_view(master,5*e.SR,2*e.SR)
+        assert np.max(np.abs(pad[e.SR:]))==0
+        result=compare(master)
+        assert result["status"]=="measured" and result["actual"]["duration_seconds"]==6.
+        assert result["artistic_approval"] is False
+        print("PASS: continuous acoustic PCM fixture, exact overlap, checkpoint reuse, final padding, decoded benchmark")
         # Explicit rejection of ambiguous nesting.
         (bank.parent/"manifest.json").write_text("{}")
         try:e.bank_directory(root,"steinway_b")
