@@ -398,6 +398,7 @@ def place(x,name):
 track_quality={}
 # Dry reference path isolates artificial room and spectral processing for neural solo sleep.
 dry_sleep_piano=trained_ensemble and a.mood=="deep_sleep" and names==["steinway_b"]
+stable_sleep_piano=dry_sleep_piano and os.environ.get("AURALUNA_SLEEP_TOUCH")=="gentle"
 def restore_noise(x, gentle=False):
     # Learn a stationary noise spectrum only from demonstrably quiet,
     # non-digital-silence frames. Never treat an entire soft musical note as noise.
@@ -442,7 +443,8 @@ def clean_track(x,name):
     x=sosfilt(butter(2,22,fs=SR,btype="highpass",output="sos"),x,axis=0).astype(np.float32)
     restoration={"status":"skipped_recorded_phrase"}
     if dry_sleep_piano and name=="steinway_b":
-        if os.environ.get("AURALUNA_SLEEP_DENOISE","auto") in ("auto","gentle"):x,restoration=restore_noise(x,gentle=True)
+        denoise=os.environ.get("AURALUNA_SLEEP_DENOISE","auto")
+        if denoise=="gentle" or (denoise=="auto" and not stable_sleep_piano):x,restoration=restore_noise(x,gentle=True)
         else:restoration={"status":"bypassed_dry_piano_reference"}
     elif name not in ("bansuri","singing_bowls"):x,restoration=restore_noise(x)
     if dry_sleep_piano and name=="steinway_b" and os.environ.get("AURALUNA_CHATGPT_SCORE")=="1":
@@ -453,14 +455,15 @@ def clean_track(x,name):
         # Preserve the acoustic harmonics; add body rather than over-darkening.
         # Parallel low shelf using a first-order low-pass; unity at high frequencies.
         warmth=sosfilt(butter(1,200,fs=SR,btype="lowpass",output="sos"),x,axis=0)
-        x=x+(10**(1.5/20)-1)*warmth
+        warmth_db=-1.0 if stable_sleep_piano else 1.5
+        x=x+(10**(warmth_db/20)-1)*warmth
         brightness=sosfilt(butter(2,[2000,4000],fs=SR,btype="bandpass",output="sos"),x,axis=0)
         x=x-(1-10**(-2/20))*brightness
         x=sosfilt(butter(2,5500,fs=SR,btype="lowpass",output="sos"),x,axis=0).astype(np.float32)
-        restoration["reference_tone"]={"highpass_hz":40,"low_shelf_approx_db":1.5,"low_shelf_hz":200,"attack_band_reduction_db":2,"attack_band_hz":[2000,4000],"lowpass_hz":5500,"scope":"Warm acoustic reference EQ; measured output comparison required"}
+        restoration["reference_tone"]={"highpass_hz":40,"low_shelf_approx_db":warmth_db,"low_shelf_hz":200,"attack_band_reduction_db":2,"attack_band_hz":[2000,4000],"lowpass_hz":5500,"scope":"Warm acoustic reference EQ; measured output comparison required"}
     # Conservative adaptive EQ enhancer, operating on existing acoustic energy.
     # No exciter, saturation, stereo widening, or artificial reverberation.
-    if dry_sleep_piano and name=="steinway_b" and os.environ.get("AURALUNA_ACOUSTIC_ENHANCER","auto")=="auto":
+    if dry_sleep_piano and not stable_sleep_piano and name=="steinway_b" and os.environ.get("AURALUNA_ACOUSTIC_ENHANCER","auto")=="auto":
         from scipy.signal import welch, sosfiltfilt
         hz,psd=welch(x,fs=SR,nperseg=min(8192,len(x)),axis=0)
         power=psd.sum(axis=1)
@@ -484,7 +487,7 @@ def clean_track(x,name):
         restoration["acoustic_enhancer"]={"status":"applied" if applied and max(abs(body_db),clarity_db,harsh_db)>=.05 else ("unchanged" if applied else "bypassed_signal_protection"),"body_fraction":body,"clarity_fraction":clarity,"harshness_fraction":harshness,"body_gain_db":body_db if applied else 0.,"clarity_gain_db":clarity_db if applied else 0.,"harshness_cut_db":harsh_db if applied else 0.,"relative_difference_energy":delta,"scope":"Adaptive low-gain acoustic EQ; no new harmonics; listening verification required"}
     # Refine authentic stereo side detail against measured correlation, not
     # just a theoretical mid/side ratio. Preserve low bass and mono centre.
-    if dry_sleep_piano and name=="steinway_b" and os.environ.get("AURALUNA_ACOUSTIC_ENHANCER","auto")=="auto":
+    if dry_sleep_piano and not stable_sleep_piano and name=="steinway_b" and os.environ.get("AURALUNA_ACOUSTIC_ENHANCER","auto")=="auto":
         from scipy.signal import sosfiltfilt
         mid=(x[:,0]+x[:,1])*.5
         side=(x[:,0]-x[:,1])*.5
@@ -661,7 +664,7 @@ for name,ns in parts.items():
     mix+=x
     report[name]=len(ns)
 # Light synthetic room impulse, applied only as an effect to real samples.
-sleep_room=os.environ.get("AURALUNA_SLEEP_REVERB","off") if dry_sleep_piano else "default"
+sleep_room=("off" if stable_sleep_piano else os.environ.get("AURALUNA_SLEEP_REVERB","off")) if dry_sleep_piano else "default"
 if dry_sleep_piano and sleep_room=="off":
     print("ACOUSTIC_RENDER: dry recorded Steinway; no artificial room",flush=True)
 else:
