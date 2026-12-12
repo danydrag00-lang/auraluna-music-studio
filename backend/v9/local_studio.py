@@ -542,7 +542,7 @@ class Handler(BaseHTTPRequestHandler):
                     if profile["denoise"]=="auto":profile["denoise"]="off"
                 nature_layers=validate_nature_layers(data.get("nature_layers",{}))
                 profile["nature_layers"]=nature_layers
-                r=normalize(dict(engine="trained",preset="deep_sleep",bpm=profile["bpm"],instruments=["steinway_b"],nature="none",nature_layers=nature_layers,seconds=data["seconds"],format="m4a",aac_mode="balanced",mastering="sleep",variations=1,job=uuid.uuid4().hex,prompt=prompt))
+                r=normalize(dict(engine="trained",preset="deep_sleep",bpm=profile["bpm"],instruments=["steinway_b"],nature="none",nature_layers=nature_layers,seconds=data["seconds"],format="m4a",aac_mode="balanced",mastering="sleep",variations=1,job=uuid.uuid4().hex,prompt=prompt),allow_trained_nature=True)
                 source=data.get("source","neural")
                 if source not in ("neural","chatgpt","subscription"):raise ValueError("Invalid composition source")
                 mastering=data.get("mastering","reference" if source=="subscription" else "sleep")
