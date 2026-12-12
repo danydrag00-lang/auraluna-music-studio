@@ -285,6 +285,16 @@ class ContinuousSubscriptionRegression(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"Overlapping same piano key"):
             validate_rows(new,300,100,200,prefix)
 
+    def test_pedal_state_crosses_continuation(self):
+        from long_subscription import validate_pedal
+        prior=validate_pedal([{"time":98.,"value":80}],[],0,100,300)
+        combined=validate_pedal([{"time":102.,"value":0}],prior,100,200,300)
+        self.assertEqual(combined,[{"time":98.,"value":80},{"time":102.,"value":0}])
+        with self.assertRaises(ValueError):
+            validate_pedal([{"time":100.,"value":80}],prior,100,200,300)
+        with self.assertRaises(ValueError):
+            validate_pedal([],prior,200,300,300)
+
     def test_checkpoint_recovery_without_replanning(self):
         from long_subscription import compose,PLAN,PASSAGE,spans
         from unittest.mock import patch
@@ -309,7 +319,7 @@ class ContinuousSubscriptionRegression(unittest.TestCase):
             k=sum(x=="passage" for x in calls)
             calls.append("passage")
             if k==1:raise RuntimeError("simulated subscription unavailable")
-            return {"notes":notes(0 if k==0 else k-1),"harmonic_context":"fixture harmony"}
+            return {"notes":notes(0 if k==0 else k-1),"pedal":[],"harmonic_context":"fixture harmony"}
         def writer(data,path,seconds,bpm):
             path.write_bytes(b"test-only-midi-placeholder")
         with tempfile.TemporaryDirectory() as d:
