@@ -473,6 +473,8 @@ for v in range(1,a.variations+1):
     intermediate=folder/"master.part.flac"
     normalize_master=True
     target_lufs={"sleep":-26.0,"spa":-18.0,"original":-18.0,"youtube":-16.0}[a.mastering]
+    expressive_subscription=external_score is not None and a.mastering=="sleep"
+    if expressive_subscription:target_lufs=-25.0
     true_peak_limit=-8.0 if a.mastering=="sleep" else (-2.0 if ai_score is not None else -1.0)
     if a.mastering=="original":target_lufs,true_peak_limit=STYLE_PROFILES[a.preset][1:3]
     pre_peak=true_peak_limit-1.0
@@ -636,6 +638,12 @@ for v in range(1,a.variations+1):
             "acompressor=threshold=0.025:ratio=2:attack=120:release=1500:knee=4:detection=rms:link=maximum",
             "acompressor=threshold=0.012:ratio=3:attack=100:release=1800:knee=4:detection=rms:link=maximum",
             "acompressor=threshold=0.009:ratio=3.5:attack=35:release=1800:knee=4:detection=rms:link=maximum"]
+        if expressive_subscription and a.seconds>=30:
+            # Keep natural phrase dynamics. Use mild linked compression only if
+            # gain-only mastering fails the existing decoded-audio safety gates.
+            profiles=["",
+                "acompressor=threshold=0.04:ratio=1.5:attack=45:release=1200:knee=4:detection=rms:link=maximum",
+                "acompressor=threshold=0.025:ratio=2:attack=50:release=1500:knee=4:detection=rms:link=maximum"]
         accepted=False
         for profile_index,profile in enumerate(profiles):
             adjusted_lufs,adjusted_peak,_=measure_audio(intermediate,profile) if profile else (source_lufs,source_peak,source_range)
@@ -695,10 +703,11 @@ for v in range(1,a.variations+1):
                 local_filter=("volume='pow(10,-min(10,"+"+".join(envelopes)+")/20)':eval=frame") if envelopes else ""
                 # Mild reference-style compression; avoid progressively crushing the decay.
                 base="acompressor=threshold=0.025:ratio=2:attack=40:release=1500:knee=4:detection=rms:link=maximum"
-                if local_filter:base=local_filter+","+base
+                if expressive_subscription:base="" if repair==0 else "acompressor=threshold=0.04:ratio=1.5:attack=50:release=1500:knee=4:detection=rms:link=maximum"
+                if local_filter:base=local_filter+(","+base if base else "")
                 adjusted_lufs,adjusted_peak,_=measure_audio(intermediate,base)
                 gain=min(12.,target_lufs-adjusted_lufs,pre_peak-adjusted_peak+6.)
-                filters=base+f",volume={gain:.6f}dB,aresample=192000,alimiter=limit={10**(pre_peak/20):.8f}:attack=5:release=180:level=false:latency=true,aresample=48000"
+                filters=(base+"," if base else "")+f"volume={gain:.6f}dB,aresample=192000,alimiter=limit={10**(pre_peak/20):.8f}:attack=5:release=180:level=false:latency=true,aresample=48000"
                 run(["ffmpeg","-y","-loglevel","error","-i",str(intermediate),"-af",filters,*codec,str(temp)],folder/"export.log")
                 out_lufs,tp,out_range=measure_audio(temp)
                 after=review_sleep_master(temp,SR)
