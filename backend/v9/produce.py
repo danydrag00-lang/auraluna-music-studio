@@ -674,7 +674,7 @@ for v in range(1,a.variations+1):
                             continue
                     break
                 if opening and opening["status"]!="passed" and attempt<2:
-                    opening_correction_db=min(18.,opening_correction_db+max(2.,opening["relative_to_body_peak_db"]-5.) if reference_master else max(3.,opening["opening_peak_dbfs"]+13.))
+                    opening_correction_db=min(18.,opening_correction_db+(max(2.,opening["relative_to_body_peak_db"]-5.) if reference_master else max(3.,opening["opening_peak_dbfs"]+13.)))
                 if tp<=true_peak_limit and attempt==2:break
                 if attempt==2:raise RuntimeError("Encoded audio exceeds true-peak ceiling after retries")
                 if tp>true_peak_limit:gain-=tp-true_peak_limit+.5
@@ -697,24 +697,42 @@ for v in range(1,a.variations+1):
         if a.engine=="trained" and a.preset=="deep_sleep" and a.mastering=="sleep" and not accepted:
             from sleep_audio_review import inspect as review_sleep_master
             envelopes=[]
-            for repair in range(3):
+            for repair in range(8):
                 audit=review_sleep_master(temp,SR)
                 rises=[e for e in audit["events"] if e["type"]=="abrupt_level_rise"]
                 if not rises and loud_min<=out_lufs<=loud_max and tp<=true_peak_limit:break
                 for e in rises[:64]:
-                    t=float(e["seconds"]);cut=min(8.,max(2.,float(e["change_db"])-9.))
-                    envelopes.append(f"{cut:.3f}*max(0,min(1,min((t-{t-1.5:.3f})/1.5,({t+3:.3f}-t)/2)))")
-                if len(envelopes)>192:break
-                local_filter=("volume='pow(10,-min(10,"+"+".join(envelopes)+")/20)':eval=frame") if envelopes else ""
+                    t=float(e["seconds"]);cut=min(12.,max(3.,float(e["change_db"])-9.))
+                    # The flag denotes the start of the louder one-second block.
+                    # Reach full attenuation by that block, not halfway into it.
+                    # Keep the preceding comparison block largely unchanged.
+                    envelopes.append(f"{cut:.3f}*max(0,min(1,min((t-{t-.18:.3f})/.18,({t+3.5:.3f}-t)/2.5)))")
+                if len(envelopes)>512:break
+                local_filter=("volume='pow(10,-min(20,"+"+".join(envelopes)+")/20)':eval=frame") if envelopes else ""
                 # Mild reference-style compression; avoid progressively crushing the decay.
                 base="acompressor=threshold=0.025:ratio=2:attack=40:release=1500:knee=4:detection=rms:link=maximum"
                 if expressive_subscription:base="" if repair==0 else "acompressor=threshold=0.04:ratio=1.5:attack=50:release=1500:knee=4:detection=rms:link=maximum"
                 if local_filter:base=local_filter+(","+base if base else "")
+                if opening_correction_db:
+                    hold=min(5.,a.seconds*.2);tail=min(12.,a.seconds*.45)
+                    intro=f"volume='pow(10,-{opening_correction_db:.3f}*max(0,min(1,({tail:.3f}-t)/{max(.1,tail-hold):.3f}))/20)':eval=frame"
+                    base=(base+"," if base else "")+intro
                 adjusted_lufs,adjusted_peak,_=measure_audio(intermediate,base)
                 gain=min(24. if reference_master else 12.,target_lufs-adjusted_lufs,pre_peak-adjusted_peak+6.)
                 filters=(base+"," if base else "")+f"volume={gain:.6f}dB,aresample=192000,alimiter=limit={10**(pre_peak/20):.8f}:attack=5:release=180:level=false:latency=true,aresample=48000"
                 run(["ffmpeg","-y","-loglevel","error","-i",str(intermediate),"-af",filters,*codec,str(temp)],folder/"export.log")
                 out_lufs,tp,out_range=measure_audio(temp)
+                # Re-encode with gain feedback; retain the same local envelope.
+                for _ in range(2):
+                    if tp<=true_peak_limit and loud_min<=out_lufs<=loud_max:break
+                    correction=target_lufs-out_lufs
+                    if tp>true_peak_limit:correction=min(correction,true_peak_limit-tp-.3)
+                    next_gain=min(24. if reference_master else 12.,pre_peak-adjusted_peak+6.,gain+max(-4.,min(4.,correction)))
+                    if abs(next_gain-gain)<.1:break
+                    gain=next_gain
+                    filters=(base+"," if base else "")+f"volume={gain:.6f}dB,aresample=192000,alimiter=limit={10**(pre_peak/20):.8f}:attack=5:release=180:level=false:latency=true,aresample=48000"
+                    run(["ffmpeg","-y","-loglevel","error","-i",str(intermediate),"-af",filters,*codec,str(temp)],folder/"export.log")
+                    out_lufs,tp,out_range=measure_audio(temp)
                 after=review_sleep_master(temp,SR)
                 local_repairs.append({"attempt":repair+1,"before_rises":rises,"after_events":after["events"],"lufs":out_lufs,"peak_dbtp":tp,"range_lu":out_range})
                 print(f"Local sleep repair {repair+1}: {out_lufs:.1f} LUFS, {len(after['events'])} flags",flush=True)
@@ -722,7 +740,7 @@ for v in range(1,a.variations+1):
                     accepted=True
                     break
         normalization={"target_lufs":target_lufs,"input_lufs":source_lufs,"input_true_peak_dbtp":source_peak,"input_range_lu":source_range,"applied_gain_db":gain,"pre_encode_true_peak_budget_dbtp":pre_peak,"peak_constrained":gain<(target_lufs-adjusted_lufs)-0.05,"verified_true_peak_dbtp":tp,"limiter_oversampling":4,"encoding_attempts":sum(x["encoding_attempts"] for x in dynamics),"dynamics_revisions":dynamics,"local_repairs":local_repairs,"dynamics_gate_passed":accepted}
-        intermediate.unlink()
+        # Retain lossless source until final release succeeds, for diagnosis/resume.
     # Verify the encoded audio by decoding it in bounded blocks; never load an hour into RAM.
     decoded_frames=0; decoded_peak=0.0; decoded_energy=0.0; quiet_run=0; longest_quiet=0
     # Compact one-second spectral fingerprints, for screening repeated rendered passages.
@@ -934,6 +952,7 @@ for v in range(1,a.variations+1):
         temp.unlink(missing_ok=True)
         raise RuntimeError("Quality release rejected: "+"; ".join(failures))
     os.replace(temp,final)
+    intermediate.unlink(missing_ok=True)
     (folder/"licences.json").write_text(json.dumps(approved_licences,indent=2))
     quality["source_licence_policy"]={"status":"passed","policy":"CC0 or public domain only","scope":"Declared source records; not independent copyright or model-rights clearance"}
     done.write_text(json.dumps({"engine":a.engine if mood else "nature","composition":a.composition if mood and a.engine in ("fast","studio","trained") else None,"seconds":a.seconds,"sample_rate":SR,"file":final.name,"quality":quality,"licence_note":"Selected source records passed CC0/public-domain policy; model output rights and copyright claims are not guaranteed."},indent=2))
