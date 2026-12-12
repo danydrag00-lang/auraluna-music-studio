@@ -354,7 +354,10 @@ def _recover_job(r,prompt="",profile=None,resume=0):
             if not diagnosis or auto_attempt==3:
                 STATE.update(recoveryStatus="manual attention required",recoveryDiagnosis=diagnosis or "Unclassified or environment-related failure")
                 return
-            regenerate=auto_attempt>=1 and bool(r.get("subscription_composer")) and diagnosis.startswith(("Mastering/encoding","Composition validation"))
+            regenerate=auto_attempt>=1 and bool(r.get("subscription_composer")) and diagnosis.startswith(("Mastering/encoding","Composition validation")) and not (r.get("creation_mode")=="short" and "time limit" in str(error).lower())
+            if r.get("creation_mode")=="short" and "time limit" in str(error).lower():
+                r["recovery_feedback"]="Composition timeout; use a sparse two-hand score and complete compact output promptly."
+                diagnosis="Shorts timeout; retain selected hook and retry with simplified composition"
             STATE.update(state="RUNNING",phase="analysing failure and rebuilding",recoveryStatus="automatic recovery",recoveryDiagnosis=diagnosis,recoveryAttempt=auto_attempt+1,resume=resume+auto_attempt+1)
             STATE.pop("finished",None)
             STATE.pop("error",None)
@@ -467,7 +470,11 @@ def run_job(r,prompt="",profile=None,resume=0):
                                 work=Path(scratch)
                                 direction=("Develop one complete original short from the selected lead hook. Preserve its first pitches and attack times, then develop related phrases with natural harmony, gentle accompaniment and a natural ending. Selected hook: "+json.dumps(hook["winner"]["notes"]) if short_mode else master_passage_direction(plan,index)+"\n"+context)
                                 if r.get("creation_mode")=="short":direction+="\nStandalone original Shorts music: present a quiet distinctive melody immediately, develop a compact musical phrase within the selected duration, and finish with natural decay. Do not make an excerpt or loop. Preserve the selected reference style and its safety/quality limits."
-                                cmd,env=codex_command(prompt+"\n"+direction,span,r["bpm"],work,feedback=feedback,previous=previous)
+                                if short_mode:
+                                    from subscription_composer import shorts_command
+                                    cmd,env=shorts_command(prompt,span,r["bpm"],work,hook["winner"],feedback=feedback,simplified=bool(resume or attempt>1))
+                                else:
+                                    cmd,env=codex_command(prompt+"\n"+direction,span,r["bpm"],work,feedback=feedback,previous=previous)
                                 with LOCK:
                                     if STATE["state"]=="STOPPING":
                                         STATE["state"]="CANCELLED";return
@@ -509,7 +516,11 @@ def run_job(r,prompt="",profile=None,resume=0):
                                 candidate=None
                                 try:
                                     result=json.loads((work/"score.json").read_text())
-                                    candidate=apply_melody_edits(previous,result) if previous is not None else result
+                                    if short_mode:
+                                        from subscription_composer import decode_shorts_score
+                                        candidate=decode_shorts_score(result)
+                                    else:
+                                        candidate=apply_melody_edits(previous,result) if previous is not None else result
                                     if short_mode:
                                         from shorts_selection import verify_hook_development
                                         verify_hook_development(candidate,hook["winner"])
@@ -520,7 +531,7 @@ def run_job(r,prompt="",profile=None,resume=0):
                                     feedback=str(exc)[:1200]
                                     # Only repair a structurally valid score whose sole
                                     # remaining objections are repairable melodic motifs or leaps.
-                                    if candidate is not None and can_revise_melody(feedback):
+                                    if not short_mode and candidate is not None and can_revise_melody(feedback):
                                         previous=candidate
                                         (target.parent/"rejected_score.json").write_text(json.dumps(candidate))
                                     else:
