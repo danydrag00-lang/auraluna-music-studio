@@ -2,7 +2,7 @@
 import os, json, shutil, subprocess, tempfile, math
 from pathlib import Path
 
-def codex_command(prompt,seconds,bpm,work,feedback=""):
+def codex_command(prompt,seconds,bpm,work,feedback="",previous=None):
     exe=shutil.which("codex") or next((str(p) for p in [Path("/opt/homebrew/bin/codex"),Path("/usr/local/bin/codex")] if p.is_file()),None)
     if not exe:raise RuntimeError("Install Codex CLI and run codex login with ChatGPT first")
     env={k:v for k,v in os.environ.items() if k not in ("OPENAI_API_KEY","CODEX_API_KEY","OPENAI_BASE_URL")}
@@ -12,10 +12,31 @@ def codex_command(prompt,seconds,bpm,work,feedback=""):
     status=subprocess.run([exe,"login","status"],env=env,capture_output=True,text=True,timeout=30)
     if status.returncode or "chatgpt" not in (status.stdout+status.stderr).lower():raise RuntimeError("Codex must be signed in using ChatGPT, not an API key")
     schema={"type":"object","properties":{"notes":{"type":"array","items":{"type":"object","properties":{"pitch":{"type":"integer"},"start":{"type":"number"},"end":{"type":"number"},"velocity":{"type":"integer"}},"required":["pitch","start","end","velocity"],"additionalProperties":False}}},"required":["notes"],"additionalProperties":False}
+    if previous is not None:
+        schema={"type":"object","properties":{"edits":{"type":"array","items":{"type":"object","properties":{"index":{"type":"integer"},"pitch":{"type":"integer"}},"required":["index","pitch"],"additionalProperties":False}}},"required":["edits"],"additionalProperties":False}
     (work/"schema.json").write_text(json.dumps(schema))
     brief=f"""Compose original solo acoustic piano JSON note data only. Binding reference profile: wind-down piano, from Designing Instrumental Piano Music for Deep Sleep sections 5–8 and Designing Music for Deep Sleep sections 4–6 (2026-12-11). Duration {seconds} seconds; tempo {bpm} BPM (56–64). Plan harmony and two independent hands before emitting notes. Target 1–2 distinct onset groups per second, never above 2 on average, with varied spacing and no clear beat accents. Keep the background melody in MIDI 60–72 (C4–C5), phrase range about a sixth, legato only, no staccato, ornaments, accents or sudden register changes. Bass MIDI 36–48 (C2–C3), single notes or open fifths; no close simultaneous intervals below C3. Inner voice may sit between bass and melody. Keep pp–mp with narrow velocity differences, bass softer, no climaxes or long crescendos. One chord per 2–4 bars (8–16 beats), diatonic/modal/pentatonic, open fifths/add2/6/9; avoid dense low chords or strong V–I closure. Strictly no same-pitch melody sequence of 4–8 notes occurring twice, even with different rhythm. Change pitches on every return; avoid a foreground tune that can be hummed. Prefer gradually evolving broken-chord texture and moving inner voice. Aim for 2–4 seconds true silence per minute, distributed naturally; do not fill gaps with pads. Start within 1 second, final note ends within 5 seconds of duration, leave harmony suspended or open and let the sound decay. No abrupt loudness or texture changes. MIDI pitches and velocities integers, start/end absolute seconds, velocities 25–48. Before returning, mentally check each upper onset sequence against all earlier 4-note sequences, including overlapping ones, and revise duplicates. No tools, shell commands, file changes or network calls. Return schema data only. User musical preferences subordinate to binding reference: {prompt}"""
-    if feedback:brief+="\nPrevious score was rejected: "+feedback+"\nCompose a fresh corrected score. Keep bass and melody independent; vary both note sequences and rhythmic spacing, and avoid large upper-hand leaps."
+    if previous is not None:
+        brief=f"""You are revising an original piano score, not composing a replacement. The complete indexed note data follows. Only edit upper melody pitches at the later occurrences of the flagged repeated motifs. Preserve bass, note timing, velocities and all unaffected notes. Choose consonant pitches consistent with the simultaneously sounding harmony and neighbouring melody; no octave shifts, no new notes, no deletions. Check the entire resulting upper line for duplicate 4–8 note sequences and connected leaps. Return only JSON edits, each index referring to its zero-based original note row. Use as few edits as possible, maximum eight. Reference rules remain binding. Rejection: {feedback}
+Original score: {json.dumps(previous["notes"],separators=(",",":"))}"""
+    elif feedback:brief+="\nPrevious score was rejected: "+feedback+"\nCompose a fresh corrected score. Keep bass and melody independent; vary both note sequences and rhythmic spacing, and avoid large upper-hand leaps."
     return [exe,"exec","--skip-git-repo-check","--sandbox","read-only","-c",'model_provider="openai"',"-m","gpt-6.2-sol","--output-schema",str(work/"schema.json"),"--output-last-message",str(work/"score.json"),brief],env
+
+def apply_melody_edits(previous,result):
+    """Apply model-authored pitch edits only; never alter timing or bass."""
+    import copy
+    rows=copy.deepcopy(previous["notes"])
+    edits=result["edits"]
+    if not isinstance(edits,list) or not 1<=len(edits)<=8:raise ValueError("Correction requires 1–8 pitch edits")
+    seen=set()
+    for edit in edits:
+        i,p=edit["index"],edit["pitch"]
+        if type(i)!=int or not 0<=i<len(rows) or i in seen or type(p)!=int:raise ValueError("Invalid correction index or pitch")
+        old=rows[i]["pitch"]
+        if not 60<=old<=72 or not 60<=p<=72 or not 0<abs(p-old)<=4:raise ValueError("Correction must be a small upper-melody pitch change")
+        seen.add(i)
+        rows[i]["pitch"]=p
+    return {"notes":rows}
 
 def review_continuity(notes):
     """Separate the right hand from bass; reject actual repeated attacks,
