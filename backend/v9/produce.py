@@ -474,10 +474,14 @@ for v in range(1,a.variations+1):
     normalize_master=True
     target_lufs={"sleep":-26.0,"spa":-18.0,"original":-18.0,"youtube":-16.0}[a.mastering]
     expressive_subscription=external_score is not None and a.mastering=="sleep"
-    if expressive_subscription:target_lufs=-25.0
+    reference_master=expressive_subscription and os.environ.get("AURALUNA_REFERENCE_MASTER","1")=="1"
+    if expressive_subscription:target_lufs=-16.0 if reference_master else -25.0
+    loud_min,loud_max=(-17.,-15.) if reference_master else (-30.,-24.)
+    preferred_range=6.4 if reference_master else 8.0
     true_peak_limit=-8.0 if a.mastering=="sleep" else (-2.0 if ai_score is not None else -1.0)
     if a.mastering=="original":target_lufs,true_peak_limit=STYLE_PROFILES[a.preset][1:3]
-    pre_peak=true_peak_limit-1.0
+    if reference_master:true_peak_limit=-1.2
+    pre_peak=true_peak_limit-(.3 if reference_master else 1.0)
     temp=folder/("music.part."+a.format)
     # Stream straight to final encoder instead of retaining a full extra master.
     codec=["-b:a","320k"] if a.format=="mp3" else (["-c:a","aac","-profile:a","aac_low","-aac_coder","twoloop"]+(["-q:a","1.5"] if a.aac_mode=="vbr" else ["-b:a","192k" if a.aac_mode=="balanced" else "256k"])+["-movflags","+faststart"]) if a.format=="m4a" else ["-c:a","pcm_s24le"] if a.format=="wav" else ["-c:a","flac","-sample_fmt","s32","-bits_per_raw_sample","24"]
@@ -495,6 +499,7 @@ for v in range(1,a.variations+1):
             except BaseException:
                 proc.kill();proc.wait();raise
     master_gain,peak_ceiling,fade_in,fade_out={"original":(0,-8,6,8),"sleep":(-3,-10,3,12),"spa":(0,-8,8,12),"youtube":(3,-4,6,8)}[a.mastering]
+    if reference_master:master_gain,peak_ceiling=0,-3.0
     if a.mastering=="original":fade_in,fade_out=STYLE_PROFILES[a.preset][3:5]
     if a.engine=="trained" and a.preset=="deep_sleep" and instruments=="steinway_b":fade_in=min(fade_in,1.2)
     # Preserve at least 70% of a short preview outside the fade envelopes.
@@ -610,7 +615,7 @@ for v in range(1,a.variations+1):
         relative=20*math.log10(max(peak,1e-10)/max(body_peak,1e-10))
         # A quiet opening may legitimately contain a small transient; reject
         # only material peaks, not merely a high ratio to near-silence.
-        passed=peak_db<=-12 or (peak_db<=-6 and relative<=6)
+        passed=(peak_db<=true_peak_limit and relative<=6) if reference_master else (peak_db<=-12 or (peak_db<=-6 and relative<=6))
         return {"status":"passed" if passed else "review_required","opening_seconds":end/SR,"opening_peak_dbfs":peak_db,"relative_to_body_peak_db":relative,"body_reference_percentile":99.9,"scope":"Decoded sample peak screening; not subjective calmness"}
     opening_correction_db=0.
     normalization=None
@@ -650,7 +655,7 @@ for v in range(1,a.variations+1):
             # A fixed peak-only gain can leave sparse piano far below target.
             # Allow bounded transient control, with a profile-specific limiter.
             limiter_ceiling=10**(pre_peak/20)
-            gain_ceiling=min(12.0,pre_peak-adjusted_peak+(4.0 if a.mastering=="sleep" else 0.0))
+            gain_ceiling=min(24.0 if reference_master else 12.0,pre_peak-adjusted_peak+(4.0 if a.mastering=="sleep" else 0.0))
             gain=min(gain_ceiling,target_lufs-adjusted_lufs)
             for attempt in range(3):
                 filters=(profile+"," if profile else "")+f"volume={gain:.6f}dB,aresample=192000,alimiter=limit={limiter_ceiling:.8f}:attack=5:release=180:level=false:latency=true,aresample=48000"
@@ -662,14 +667,14 @@ for v in range(1,a.variations+1):
                 opening=opening_review(temp) if calm_opening else None
                 print(f"Master check {profile_index+1}.{attempt+1}: {out_lufs:.1f} LUFS, {tp:.1f} dBTP, LRA {out_range:.1f} LU, gain {gain:.2f} dB",flush=True)
                 if tp<=true_peak_limit and (opening is None or opening["status"]=="passed"):
-                    if a.mastering=="sleep" and not -30<=out_lufs<=-24 and attempt<2:
+                    if a.mastering=="sleep" and not loud_min<=out_lufs<=loud_max and attempt<2:
                         corrected=min(gain_ceiling,gain+max(-4.,min(4.,target_lufs-out_lufs)))
                         if abs(corrected-gain)>.1:
                             gain=corrected
                             continue
                     break
                 if opening and opening["status"]!="passed" and attempt<2:
-                    opening_correction_db=min(18.,opening_correction_db+max(3.,opening["opening_peak_dbfs"]+13.))
+                    opening_correction_db=min(18.,opening_correction_db+max(2.,opening["relative_to_body_peak_db"]-5.) if reference_master else max(3.,opening["opening_peak_dbfs"]+13.))
                 if tp<=true_peak_limit and attempt==2:break
                 if attempt==2:raise RuntimeError("Encoded audio exceeds true-peak ceiling after retries")
                 if tp>true_peak_limit:gain-=tp-true_peak_limit+.5
@@ -682,7 +687,7 @@ for v in range(1,a.variations+1):
                 dynamics[-1]["local_level_rises"]=local_rises
                 if local_rises:
                     print(f"Sleep mastering: {len(local_rises)} abrupt level rises; trying next bounded dynamics profile",flush=True)
-            if (a.mastering!="sleep" or a.seconds<30 or (out_range<=8 and -30<=out_lufs<=-24)) and not local_rises:
+            if (a.mastering!="sleep" or a.seconds<30 or (out_range<=8 and loud_min<=out_lufs<=loud_max)) and not local_rises:
                 accepted=True
                 break
             print(f"Sleep mastering revision {profile_index+1}: decoded {out_lufs:.1f} LUFS, {tp:.1f} dBTP, LRA {out_range:.1f} LU; revising dynamics",flush=True)
@@ -695,7 +700,7 @@ for v in range(1,a.variations+1):
             for repair in range(3):
                 audit=review_sleep_master(temp,SR)
                 rises=[e for e in audit["events"] if e["type"]=="abrupt_level_rise"]
-                if not rises and -30<=out_lufs<=-24 and tp<=true_peak_limit:break
+                if not rises and loud_min<=out_lufs<=loud_max and tp<=true_peak_limit:break
                 for e in rises[:64]:
                     t=float(e["seconds"]);cut=min(8.,max(2.,float(e["change_db"])-9.))
                     envelopes.append(f"{cut:.3f}*max(0,min(1,min((t-{t-1.5:.3f})/1.5,({t+3:.3f}-t)/2)))")
@@ -706,14 +711,14 @@ for v in range(1,a.variations+1):
                 if expressive_subscription:base="" if repair==0 else "acompressor=threshold=0.04:ratio=1.5:attack=50:release=1500:knee=4:detection=rms:link=maximum"
                 if local_filter:base=local_filter+(","+base if base else "")
                 adjusted_lufs,adjusted_peak,_=measure_audio(intermediate,base)
-                gain=min(12.,target_lufs-adjusted_lufs,pre_peak-adjusted_peak+6.)
+                gain=min(24. if reference_master else 12.,target_lufs-adjusted_lufs,pre_peak-adjusted_peak+6.)
                 filters=(base+"," if base else "")+f"volume={gain:.6f}dB,aresample=192000,alimiter=limit={10**(pre_peak/20):.8f}:attack=5:release=180:level=false:latency=true,aresample=48000"
                 run(["ffmpeg","-y","-loglevel","error","-i",str(intermediate),"-af",filters,*codec,str(temp)],folder/"export.log")
                 out_lufs,tp,out_range=measure_audio(temp)
                 after=review_sleep_master(temp,SR)
                 local_repairs.append({"attempt":repair+1,"before_rises":rises,"after_events":after["events"],"lufs":out_lufs,"peak_dbtp":tp,"range_lu":out_range})
                 print(f"Local sleep repair {repair+1}: {out_lufs:.1f} LUFS, {len(after['events'])} flags",flush=True)
-                if not after["events"] and -30<=out_lufs<=-24 and tp<=true_peak_limit and out_range<=8:
+                if not after["events"] and loud_min<=out_lufs<=loud_max and tp<=true_peak_limit and out_range<=8:
                     accepted=True
                     break
         normalization={"target_lufs":target_lufs,"input_lufs":source_lufs,"input_true_peak_dbtp":source_peak,"input_range_lu":source_range,"applied_gain_db":gain,"pre_encode_true_peak_budget_dbtp":pre_peak,"peak_constrained":gain<(target_lufs-adjusted_lufs)-0.05,"verified_true_peak_dbtp":tp,"limiter_oversampling":4,"encoding_attempts":sum(x["encoding_attempts"] for x in dynamics),"dynamics_revisions":dynamics,"local_repairs":local_repairs,"dynamics_gate_passed":accepted}
@@ -902,7 +907,10 @@ for v in range(1,a.variations+1):
     if mood and len(quality["render_review"])!=count:failures.append("missing section review")
     if stats["limited_samples"]>stats["samples"]*.01:failures.append("frequent peak limiting")
     if a.mastering=="sleep" and loud["status"]=="measured":
-        if not -30<=loud["integrated_lufs"]<=-24:failures.append(f"sleep loudness outside delivery tolerance: {loud['integrated_lufs']:.1f} LUFS (expected -30 to -24)")
+        if not loud_min<=loud["integrated_lufs"]<=loud_max:failures.append(f"master loudness outside delivery tolerance: {loud['integrated_lufs']:.1f} LUFS (expected {loud_min} to {loud_max})")
+        if reference_master:
+            quality["reference_mastering"]={"target_lufs":-16.0,"true_peak_ceiling_dbtp":-1.2,"target_range_lu":6.4,"measured_lufs":loud["integrated_lufs"],"measured_true_peak_dbtp":loud["true_peak_dbtp"],"measured_range_lu":loud.get("range_lu"),"scope":"Reference targets; natural dynamics take priority over artificially forcing LRA or peak"}
+            if loud.get("range_lu") is not None and abs(loud["range_lu"]-preferred_range)>1.0:quality["warnings"].append("Reference LRA differs from 6.4 LU; natural dynamics preserved.")
         if loud.get("range_lu") is None:failures.append("loudness range unavailable")
         elif a.seconds>=30 and loud["range_lu"]>14:failures.append("excessive sleep loudness range")
         elif a.seconds>=30 and loud["range_lu"]>8:quality["warnings"].append("Sleep loudness range exceeds preferred 8 LU target after bounded mastering revisions")
