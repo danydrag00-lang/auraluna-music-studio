@@ -29,8 +29,10 @@ PLAN = {"type":"object","properties":{k:{"type":"string"} for k in (
     "rhythm","expression","dynamics","transitions","ending")},
     "required":["tonal_centre","harmonic_vocabulary","identity","development","phrasing",
     "rhythm","expression","dynamics","transitions","ending"],"additionalProperties":False}
+PEDAL = {"type":"object","properties":{"time":{"type":"number"},"value":{"type":"integer"}},
+    "required":["time","value"],"additionalProperties":False}
 PASSAGE = {"type":"object","properties":{"notes":{"type":"array","items":NOTE},
-    "harmonic_context":{"type":"string"}},"required":["notes","harmonic_context"],
+    "pedal":{"type":"array","items":PEDAL},"harmonic_context":{"type":"string"}},"required":["notes","pedal","harmonic_context"],
     "additionalProperties":False}
 EDIT = {"type":"object","properties":{"index":{"type":"integer"},"pitch":{"type":"integer"}},
     "required":["index","pitch"],"additionalProperties":False}
@@ -134,6 +136,24 @@ def validate_rows(rows, seconds, start, end, prefix=()):
             raise ValueError("Onset density exceeds planned zone: "+label)
     return all_rows
 
+def validate_pedal(events, prior, start, end, seconds):
+    """Explicit CC64 history is carried across continuation boundaries."""
+    if not isinstance(events,list) or len(events)>2*(end-start):
+        raise ValueError("Invalid pedal event count")
+    previous_time=prior[-1]["time"] if prior else -1.
+    previous_value=prior[-1]["value"] if prior else 0
+    for event in events:
+        if set(event)!={"time","value"}:raise ValueError("Invalid pedal event")
+        t,v=event["time"],event["value"]
+        if type(t) not in (int,float) or not math.isfinite(t) or not start<=t<end or t<=previous_time:
+            raise ValueError("Pedal timestamp outside continuation or out of order")
+        if type(v) is not int or not 0<=v<=127 or v==previous_value:
+            raise ValueError("Invalid or redundant pedal change")
+        previous_time,previous_value=t,v
+    if end==seconds and previous_value>=64:
+        raise ValueError("Final damper pedal must be released before end")
+    return list(prior)+events
+
 def patch(rows, edits, issues):
     allowed={i for issue in issues for i in issue["indices"]}
     if not isinstance(edits,list) or not 1<=len(edits)<=8:
@@ -171,7 +191,7 @@ def compose(folder, seconds, bpm, prompt, query=query_codex):
     folder=Path(folder)
     folder.mkdir(parents=True,exist_ok=True)
     checkpoint=folder/"long_composition.json"
-    spec={"revision":1,"seconds":seconds,"bpm":bpm,"prompt":prompt}
+    spec={"revision":2,"seconds":seconds,"bpm":bpm,"prompt":prompt}
     identity=hashlib.sha256(compact(spec).encode()).hexdigest()
     zones=schedule(seconds)
     intervals=spans(seconds)
@@ -188,7 +208,7 @@ def compose(folder, seconds, bpm, prompt, query=query_codex):
         if set(plan)!=set(PLAN["required"]) or any(not isinstance(v,str) or not v.strip() for v in plan.values()):
             raise ValueError("Invalid master musical plan")
         state={"identity":identity,"spec":spec,"plan":plan,"accepted":0,
-               "notes":[],"harmonic_context":"","corrections":[]}
+               "notes":[],"pedal":[],"harmonic_context":"","corrections":[]}
         atomic_json(checkpoint,state)
     if not 0<=state["accepted"]<=len(intervals):
         raise ValueError("Invalid checkpoint position")
@@ -198,16 +218,19 @@ def compose(folder, seconds, bpm, prompt, query=query_codex):
         # All previous notes are persisted. Send recent context, carry notes,
         # and prior upper-voice pitch stream compactly, not all note objects.
         recent=[n for n in prefix if n["end"]>=start-24]
+        prior_pedal=state.get("pedal",[])
+        pedal_value=prior_pedal[-1]["value"] if prior_pedal else 0
         past=" ".join(str(n["pitch"]) for _,n in melody(prefix))
         brief=RULES+"\nMaster plan: "+compact(state["plan"])+\
             "\nDevelopment zones: "+compact(zones)+\
             "\nContinuation interval (absolute seconds): "+compact([start,end])+\
             "\nPrior harmonic context: "+state["harmonic_context"]+\
+            "\nDamper pedal current value: "+str(pedal_value)+"; recent CC64 events: "+compact([e for e in prior_pedal if e["time"]>=start-24])+\
             "\nRecent notes including any sustained notes: "+compact(recent)+\
             "\nAll accepted upper melody pitches in chronological order: "+past+\
             "\nContinue the existing performance. Do not restart or end except at total duration. "+\
             "New attacks must be in interval; sustained notes may cross its end. "+\
-            "Return notes and concise harmonic context for the next continuation."
+            "Return notes, sparse explicit MIDI damper pedal changes (absolute time and value 0–127), and concise harmonic context. Do not reset the pedal at an internal boundary; release it before the final end."
         print(f"Composing continuation {k+1}/{len(intervals)}",flush=True)
         pending=folder/"long_pending.json"
         saved=json.loads(pending.read_text()) if pending.exists() else {}
@@ -217,10 +240,12 @@ def compose(folder, seconds, bpm, prompt, query=query_codex):
             result=query(brief,PASSAGE,seconds,bpm)
         rows=result["notes"]
         context=result["harmonic_context"]
+        pedal=result["pedal"]
+        all_pedal=validate_pedal(pedal,prior_pedal,start,end,seconds)
         if not isinstance(context,str) or not context.strip():
             raise ValueError("Missing harmonic continuation context")
         # Persist the candidate separately, without overwriting accepted notes.
-        atomic_json(pending,{"continuation":k,"notes":rows,"harmonic_context":context})
+        atomic_json(pending,{"continuation":k,"notes":rows,"harmonic_context":context,"pedal":pedal})
         for attempt in range(4):
             try:
                 all_rows=validate_rows(rows,seconds,start,end,prefix)
@@ -240,7 +265,7 @@ def compose(folder, seconds, bpm, prompt, query=query_codex):
                 if ids:targets.append(dict(issue,indices=ids))
             if not targets:
                 raise ValueError("Repeated melody in previously accepted score")
-            atomic_json(pending,{"continuation":k,"notes":rows,"issues":targets,"harmonic_context":context})
+            atomic_json(pending,{"continuation":k,"notes":rows,"issues":targets,"harmonic_context":context,"pedal":pedal})
             if attempt==3:
                 raise ValueError("Targeted melody correction exhausted: "+compact(targets[:4]))
             print(f"Correcting continuation {k+1}: {len(targets)} repeated melodic signatures",flush=True)
@@ -252,25 +277,25 @@ def compose(folder, seconds, bpm, prompt, query=query_codex):
                 "Preserve all other notes, timing, velocity and harmony.",PATCH,seconds,bpm)
             rows=patch(rows,repair["edits"],targets[:8])
             state["corrections"].append({"continuation":k,"edits":repair["edits"]})
-            atomic_json(pending,{"continuation":k,"notes":rows,"harmonic_context":context})
+            atomic_json(pending,{"continuation":k,"notes":rows,"harmonic_context":context,"pedal":pedal})
         # Reuse existing reference continuity gates on the full accumulated
         # composition, including phrase boundaries, before accepting.
         import pretty_midi as pm
         notes=[pm.Note(n["velocity"],n["pitch"],n["start"],n["end"]) for n in all_rows]
         concerns=review_continuity(notes)
         if concerns:
-            atomic_json(folder/"long_invalid_candidate.json",{"continuation":k,"notes":rows,"concerns":concerns,"harmonic_context":context})
+            atomic_json(folder/"long_invalid_candidate.json",{"continuation":k,"notes":rows,"concerns":concerns,"harmonic_context":context,"pedal":pedal})
             pending.unlink(missing_ok=True)
             raise ValueError("Master continuity: "+"; ".join(concerns))
-        state.update(notes=all_rows,harmonic_context=context,accepted=k+1)
+        state.update(notes=all_rows,pedal=all_pedal,harmonic_context=context,accepted=k+1)
         atomic_json(checkpoint,state)
         pending.unlink(missing_ok=True)
         print(f"Master score: continuation {k+1}/{len(intervals)} saved",flush=True)
     target=folder/"chatgpt_score.mid"
-    write_score({"notes":state["notes"]},target,seconds,bpm)
+    write_score({"notes":state["notes"],"pedal":state.get("pedal",[])},target,seconds,bpm)
     atomic_json(folder/"composition_report.json",{
         "plan":state["plan"],"seconds":seconds,"continuations":len(intervals),
-        "note_count":len(state["notes"]),"targeted_corrections":state["corrections"],
+        "note_count":len(state["notes"]),"pedal_event_count":len(state.get("pedal",[])),"targeted_corrections":state["corrections"],
         "score_sha256":hashlib.sha256(target.read_bytes()).hexdigest(),
         "artistic_approval":False,"reference_audio_comparison":"not performed"})
     return target
