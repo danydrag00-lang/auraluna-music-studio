@@ -4,6 +4,25 @@ from producer_brain import shape_sleep, evaluate
 from request import normalize, command
 
 class Regression(unittest.TestCase):
+    def test_fresh_job_never_overwrites_previous_composition(self):
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+        import local_studio as studio
+        with tempfile.TemporaryDirectory() as temp, patch.object(studio,"ROOT",Path(temp)), patch.object(studio,"STATE",{"state":"RUNNING"}):
+            old=studio.reserve_fresh_job("previous")
+            (old/"chatgpt_score.mid").write_bytes(b"old score")
+            with self.assertRaises(FileExistsError):studio.reserve_fresh_job("previous")
+            fresh=studio.reserve_fresh_job("new")
+            self.assertEqual(list(fresh.iterdir()),[])
+            studio.run_job({"job":"previous","subscription_composer":True})
+            self.assertEqual(studio.STATE["state"],"FAILED")
+            self.assertIn("new unused job directory",studio.STATE["error"])
+            self.assertEqual((old/"chatgpt_score.mid").read_bytes(),b"old score")
+            studio.run_job({"job":"new"},resume=1)
+            self.assertIn("Resume disabled",studio.STATE["error"])
+            self.assertNotIn("Resume saved production",studio.HTML)
+
     def test_calm_opening_peak_note_repair(self):
         import ast,math
         from pathlib import Path
@@ -369,6 +388,10 @@ class StudioRegression(unittest.TestCase):
                     response=conn.getresponse()
                     self.assertEqual(response.status,200)
                     self.assertEqual(json.loads(response.read())["state"],"IDLE")
+                    conn.request("POST","/resume",body="{}",headers={"X-Auraluna-Token":s.TOKEN,"Origin":f"http://127.0.0.1:{port}"})
+                    response=conn.getresponse()
+                    self.assertEqual(response.status,410)
+                    self.assertIn("Resume disabled",json.loads(response.read())["error"])
                     conn.request("POST","/stop",body="{}",headers={"X-Auraluna-Token":s.TOKEN,"Origin":"https://example.com"})
                     response=conn.getresponse()
                     self.assertEqual(response.status,403)
