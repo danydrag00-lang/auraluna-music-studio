@@ -358,6 +358,13 @@ def run_job(r,prompt="",profile=None,resume=0):
                                 direction=master_passage_direction(plan,index)+"\n"+context
                                 if r.get("creation_mode")=="short":direction+="\nStandalone original Shorts music: present a quiet distinctive melody immediately, develop a compact musical phrase within the selected duration, and finish with natural decay. Do not make an excerpt or loop. Preserve the selected reference style and its safety/quality limits."
                                 cmd,env=codex_command(prompt+"\n"+direction,span,r["bpm"],work,feedback=feedback,previous=previous)
+                                short_batch=r.get("creation_mode")=="short"
+                                if short_batch:
+                                    cmd,env=codex_command(prompt+"\n"+direction,span,r["bpm"],work)
+                                    schema=json.loads((work/"schema.json").read_text())
+                                    (work/"schema.json").write_text(json.dumps({"type":"object","properties":{"candidates":{"type":"array","items":schema,"minItems":10,"maxItems":10}},"required":["candidates"],"additionalProperties":False}))
+                                    cmd[-1]+="\nReturn exactly ten complete independently composed candidate scores in the candidates array. Each has a different original upper melody, contour, rhythm and harmonic direction, not just a transposition. Each covers the entire requested duration. Follow the selected sleep-piano technical limits. Do not return prose. Prior batch feedback: "+feedback
+
                                 with LOCK:
                                     if STATE["state"]=="STOPPING":
                                         STATE["state"]="CANCELLED";return
@@ -365,7 +372,7 @@ def run_job(r,prompt="",profile=None,resume=0):
                                     print(f"Subscription composition attempt {attempt}/3",file=f,flush=True)
                                     offset=log.stat().st_size
                                     PROCESS=subprocess.Popen(cmd,cwd=work,env=env,stdout=f,stderr=subprocess.STDOUT,start_new_session=True)
-                                deadline=time.monotonic()+(300 if span<=60 else 600)
+                                deadline=time.monotonic()+(900 if short_batch else (300 if span<=60 else 600))
                                 try:
                                     while PROCESS.poll() is None:
                                         if time.monotonic()>=deadline:raise RuntimeError("Codex composition exceeded its bounded time limit; no API fallback")
@@ -399,8 +406,14 @@ def run_job(r,prompt="",profile=None,resume=0):
                                 candidate=None
                                 try:
                                     result=json.loads((work/"score.json").read_text())
-                                    candidate=apply_melody_edits(previous,result) if previous is not None else result
-                                    write_score(candidate,part,span,r["bpm"],history=history if not accepted_parts else None)
+                                    if short_batch:
+                                        from shorts_selection import select_candidates
+                                        selection=select_candidates(result["candidates"],part,span,r["bpm"],history)
+                                        with LOCK:STATE.update(shortsSelection={"evaluated":selection["evaluated"],"eligible":selection["eligible"],"winner":selection["winner"]})
+                                        print("SHORTS SELECTION: "+json.dumps({"evaluated":selection["evaluated"],"eligible":selection["eligible"],"winner":selection["winner"]}),file=f,flush=True)
+                                    else:
+                                        candidate=apply_melody_edits(previous,result) if previous is not None else result
+                                        write_score(candidate,part,span,r["bpm"],history=history if not accepted_parts else None)
                                     if accepted_parts:validate_continuation(part,accepted_parts[-1],300)
                                 except (ValueError,KeyError,TypeError) as exc:
                                     if part.exists():part.unlink()
@@ -522,6 +535,13 @@ class Handler(BaseHTTPRequestHandler):
             if not 0<n<=(1500000 if self.path=="/generate" else 4096):raise ValueError("Invalid request size")
             data=json.loads(self.rfile.read(n))
             with LOCK:
+                if self.path=="/shorts-feedback":
+                    from shorts_selection import save_feedback
+                    job=data.get("job","")
+                    entry=library_entry(job)
+                    if not entry or entry["seconds"]>60:return self.send_json({"error":"Choose a verified Shorts track"},400)
+                    save_feedback(ROOT,job,data.get("video_id",""),data.get("metrics",{}))
+                    return self.send_json({"stored":True,"source":"manual_user_supplied"},201)
                 if self.path=="/stop":
                     if STATE["state"]=="RUNNING":
                         STATE["state"]="STOPPING"
