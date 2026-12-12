@@ -24,17 +24,12 @@ class Regression(unittest.TestCase):
         self.assertTrue(advisory_mode(req))
         self.assertFalse(advisory_mode(dict(req,continuous_music=False)))
         self.assertGreater(rank_music({"score":90,"concerns":[]}),rank_music({"score":95,"concerns":["repeated chords"]}))
-    def test_advisory_compact_phrase_keeps_valid_notes(self):
+    def test_advisory_compact_phrase_rejects_stagnant_chords(self):
         from producer_brain import compact_sleep_phrase
         notes=[NS(pitch=p,start=i*.6,end=i*.6+.5,velocity=42) for i in range(60) for p in (48,60,64)]
         midi=NS(instruments=[NS(program=0,is_drum=False,notes=notes,control_changes=[])])
         req=dict(mood="deep_sleep",programs=[0],seconds=59,continuous_music=True)
-        recovered=compact_sleep_phrase(midi,req)
-        self.assertIsNotNone(recovered)
-        phrase,report=recovered
-        self.assertTrue(report["concerns"])
-        self.assertTrue(all(0<=n.start<n.end<=59 for n in phrase.instruments[0].notes))
-        self.assertLessEqual(report["density"],3.5)
+        self.assertIsNone(compact_sleep_phrase(midi,req))
 
     def test_align_section_register(self):
         from producer_brain import align_section_register, continuity_review
@@ -84,10 +79,22 @@ class Regression(unittest.TestCase):
     def test_compact_neural_density_recovery(self):
         from producer_brain import compact_sleep_phrase
         notes=[]
-        chords=[[48,60,64],[50,62,65],[43,59,67],[45,60,64],[41,57,65]]
+        # Dense but developing musical source, not five identical attacks
+        # per chord. Avoid literal four-note hooks in the valid fixture.
+        import random
+        rng=random.Random(814)
+        chords={60:(48,55,60),62:(43,55,62),64:(48,55,64),
+                65:(41,53,65),67:(43,55,67),69:(45,57,69),72:(48,60,72)}
+        melody=[]
+        used=set()
         for i in range(126):
-            for pitch in chords[(i//5+i//13)%len(chords)]:
-                notes.append(NS(pitch=pitch,start=i*.36,end=i*.36+.34,velocity=42))
+            options=[p for p in chords if not melody or p!=melody[-1]]
+            options=[p for p in options if tuple(melody[-3:]+[p]) not in used]
+            pitch=rng.choice(options)
+            melody.append(pitch)
+            if len(melody)>=4:used.add(tuple(melody[-4:]))
+            for p in chords[pitch]:
+                notes.append(NS(pitch=p,start=i*.36,end=i*.36+.34,velocity=42))
         midi=NS(instruments=[NS(program=0,is_drum=False,notes=notes,control_changes=[])])
         req=dict(mood="deep_sleep",programs=[0],seconds=59)
         recovered=compact_sleep_phrase(midi,req)
