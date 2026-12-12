@@ -7,6 +7,19 @@ import numpy as np
 import soundfile as sf
 from scipy.signal import resample_poly
 
+def encoded_peak_padding(current_db,measured_dbtp,ceiling_dbtp):
+    """Increase post-limiter headroom only when the decoded export overshoots."""
+    if not all(math.isfinite(v) for v in (current_db,measured_dbtp,ceiling_dbtp)):
+        raise ValueError("Non-finite true-peak measurement")
+    if measured_dbtp<=ceiling_dbtp:return current_db
+    return current_db+(measured_dbtp-ceiling_dbtp)+.5
+
+def master_filter_tail(gain_db,pre_peak_db,padding_db):
+    """Keep codec safety attenuation after oversampled limiting/resampling."""
+    return (f"volume={gain_db:.6f}dB,aresample=192000,"
+            f"alimiter=limit={10**(pre_peak_db/20):.8f}:attack=5:release=180:level=false:latency=true,"
+            f"aresample=48000,volume={-padding_db:.6f}dB")
+
 SR=48000
 ROOT=Path(os.environ.get("AURALUNA_ROOT","/kaggle/working/Auraluna-V9"))
 HERE=Path(__file__).resolve().parent
@@ -704,35 +717,36 @@ for v in range(1,a.variations+1):
                 "acompressor=threshold=0.04:ratio=1.5:attack=45:release=1200:knee=4:detection=rms:link=maximum",
                 "acompressor=threshold=0.025:ratio=2:attack=50:release=1500:knee=4:detection=rms:link=maximum"]
         accepted=False
+        codec_padding_db=0.
         for profile_index,profile in enumerate(profiles):
             adjusted_lufs,adjusted_peak,_=measure_audio(intermediate,profile) if profile else (source_lufs,source_peak,source_range)
             # A fixed peak-only gain can leave sparse piano far below target.
             # Allow bounded transient control, with a profile-specific limiter.
-            limiter_ceiling=10**(pre_peak/20)
             gain_ceiling=min(24.0 if reference_master else 12.0,pre_peak-adjusted_peak+(4.0 if a.mastering=="sleep" else 0.0))
             gain=min(gain_ceiling,target_lufs-adjusted_lufs)
-            for attempt in range(3):
-                filters=(profile+"," if profile else "")+f"volume={gain:.6f}dB,aresample=192000,alimiter=limit={limiter_ceiling:.8f}:attack=5:release=180:level=false:latency=true,aresample=48000"
+            for attempt in range(4):
+                filters=(profile+"," if profile else "")+master_filter_tail(gain,pre_peak,codec_padding_db)
                 if opening_correction_db:
                     hold=min(5.,a.seconds*.2);tail=min(12.,a.seconds*.45)
                     filters+=f",volume='pow(10,-{opening_correction_db:.3f}*max(0,min(1,({tail:.3f}-t)/{max(.1,tail-hold):.3f}))/20)':eval=frame"
                 run(["ffmpeg","-y","-loglevel","error","-i",str(intermediate),"-af",filters,*codec,str(temp)],folder/"export.log")
                 out_lufs,tp,out_range=measure_audio(temp)
                 opening=opening_review(temp) if calm_opening else None
-                print(f"Master check {profile_index+1}.{attempt+1}: {out_lufs:.1f} LUFS, {tp:.1f} dBTP, LRA {out_range:.1f} LU, gain {gain:.2f} dB",flush=True)
+                print(f"Master check {profile_index+1}.{attempt+1}: {out_lufs:.1f} LUFS, {tp:.1f} dBTP, LRA {out_range:.1f} LU, gain {gain:.2f} dB, codec padding {codec_padding_db:.2f} dB",flush=True)
                 if tp<=true_peak_limit and (opening is None or opening["status"]=="passed"):
-                    if a.mastering=="sleep" and not loud_min<=out_lufs<=loud_max and attempt<2:
+                    if a.mastering=="sleep" and not loud_min<=out_lufs<=loud_max and attempt<3:
                         corrected=min(gain_ceiling,gain+max(-4.,min(4.,target_lufs-out_lufs)))
                         if abs(corrected-gain)>.1:
                             gain=corrected
                             continue
                     break
-                if opening and opening["status"]!="passed" and attempt<2:
+                if opening and opening["status"]!="passed" and attempt<3:
                     opening_correction_db=min(18.,opening_correction_db+(max(2.,opening["relative_to_body_peak_db"]-5.) if reference_master else max(3.,opening["opening_peak_dbfs"]+13.)))
-                if tp<=true_peak_limit and attempt==2:break
-                if attempt==2:raise RuntimeError("Encoded audio exceeds true-peak ceiling after retries")
-                if tp>true_peak_limit:gain-=tp-true_peak_limit+.5
-            dynamics.append({"profile":profile_index,"decoded_lufs":out_lufs,"decoded_range_lu":out_range,"decoded_true_peak_dbtp":tp,"encoding_attempts":attempt+1})
+                if attempt==3:break
+                if tp>true_peak_limit:
+                    codec_padding_db=encoded_peak_padding(codec_padding_db,tp,true_peak_limit)
+                    print(f"Codec peak recovery: next post-limiter padding {codec_padding_db:.2f} dB",flush=True)
+            dynamics.append({"profile":profile_index,"decoded_lufs":out_lufs,"decoded_range_lu":out_range,"decoded_true_peak_dbtp":tp,"encoding_attempts":attempt+1,"post_limiter_padding_db":codec_padding_db})
             local_rises=[]
             if a.engine=="trained" and a.preset=="deep_sleep" and a.mastering=="sleep":
                 from sleep_audio_review import inspect as review_sleep_master
@@ -741,7 +755,7 @@ for v in range(1,a.variations+1):
                 dynamics[-1]["local_level_rises"]=local_rises
                 if local_rises:
                     print(f"Sleep mastering: {len(local_rises)} abrupt level rises; trying next bounded dynamics profile",flush=True)
-            if (a.mastering!="sleep" or a.seconds<30 or (out_range<=8 and loud_min<=out_lufs<=loud_max)) and not local_rises:
+            if tp<=true_peak_limit and (opening is None or opening["status"]=="passed") and (a.mastering!="sleep" or a.seconds<30 or (out_range<=8 and loud_min<=out_lufs<=loud_max)) and not local_rises:
                 accepted=True
                 break
             print(f"Sleep mastering revision {profile_index+1}: decoded {out_lufs:.1f} LUFS, {tp:.1f} dBTP, LRA {out_range:.1f} LU; revising dynamics",flush=True)
@@ -773,18 +787,22 @@ for v in range(1,a.variations+1):
                     base=(base+"," if base else "")+intro
                 adjusted_lufs,adjusted_peak,_=measure_audio(intermediate,base)
                 gain=min(24. if reference_master else 12.,target_lufs-adjusted_lufs,pre_peak-adjusted_peak+6.)
-                filters=(base+"," if base else "")+f"volume={gain:.6f}dB,aresample=192000,alimiter=limit={10**(pre_peak/20):.8f}:attack=5:release=180:level=false:latency=true,aresample=48000"
+                filters=(base+"," if base else "")+master_filter_tail(gain,pre_peak,codec_padding_db)
                 run(["ffmpeg","-y","-loglevel","error","-i",str(intermediate),"-af",filters,*codec,str(temp)],folder/"export.log")
                 out_lufs,tp,out_range=measure_audio(temp)
                 # Re-encode with gain feedback; retain the same local envelope.
-                for _ in range(2):
+                for _ in range(4):
                     if tp<=true_peak_limit and loud_min<=out_lufs<=loud_max:break
-                    correction=target_lufs-out_lufs
-                    if tp>true_peak_limit:correction=min(correction,true_peak_limit-tp-.3)
-                    next_gain=min(24. if reference_master else 12.,pre_peak-adjusted_peak+6.,gain+max(-4.,min(4.,correction)))
-                    if abs(next_gain-gain)<.1:break
+                    old_padding=codec_padding_db
+                    if tp>true_peak_limit:
+                        codec_padding_db=encoded_peak_padding(codec_padding_db,tp,true_peak_limit)
+                        next_gain=gain
+                    else:
+                        correction=target_lufs-out_lufs
+                        next_gain=min(24. if reference_master else 12.,pre_peak-adjusted_peak+6.,gain+max(-4.,min(4.,correction)))
+                    if abs(next_gain-gain)<.1 and codec_padding_db==old_padding:break
                     gain=next_gain
-                    filters=(base+"," if base else "")+f"volume={gain:.6f}dB,aresample=192000,alimiter=limit={10**(pre_peak/20):.8f}:attack=5:release=180:level=false:latency=true,aresample=48000"
+                    filters=(base+"," if base else "")+master_filter_tail(gain,pre_peak,codec_padding_db)
                     run(["ffmpeg","-y","-loglevel","error","-i",str(intermediate),"-af",filters,*codec,str(temp)],folder/"export.log")
                     out_lufs,tp,out_range=measure_audio(temp)
                 after=review_sleep_master(temp,SR)
@@ -793,7 +811,8 @@ for v in range(1,a.variations+1):
                 if not after["events"] and loud_min<=out_lufs<=loud_max and tp<=true_peak_limit and out_range<=8:
                     accepted=True
                     break
-        normalization={"target_lufs":target_lufs,"input_lufs":source_lufs,"input_true_peak_dbtp":source_peak,"input_range_lu":source_range,"applied_gain_db":gain,"pre_encode_true_peak_budget_dbtp":pre_peak,"peak_constrained":gain<(target_lufs-adjusted_lufs)-0.05,"verified_true_peak_dbtp":tp,"limiter_oversampling":4,"encoding_attempts":sum(x["encoding_attempts"] for x in dynamics),"dynamics_revisions":dynamics,"local_repairs":local_repairs,"dynamics_gate_passed":accepted}
+        if tp>true_peak_limit:raise RuntimeError(f"Encoded audio exceeds true-peak ceiling after bounded post-limiter retries: {tp:.1f} dBTP (limit {true_peak_limit:.1f}); lossless source retained")
+        normalization={"target_lufs":target_lufs,"input_lufs":source_lufs,"input_true_peak_dbtp":source_peak,"input_range_lu":source_range,"applied_gain_db":gain,"pre_encode_true_peak_budget_dbtp":pre_peak-codec_padding_db,"post_limiter_padding_db":codec_padding_db,"peak_constrained":gain<(target_lufs-adjusted_lufs)-0.05,"verified_true_peak_dbtp":tp,"limiter_oversampling":4,"encoding_attempts":sum(x["encoding_attempts"] for x in dynamics),"dynamics_revisions":dynamics,"local_repairs":local_repairs,"dynamics_gate_passed":accepted}
         # Retain lossless source until final release succeeds, for diagnosis/resume.
     # Verify the encoded audio by decoding it in bounded blocks; never load an hour into RAM.
     decoded_frames=0; decoded_peak=0.0; decoded_energy=0.0; quiet_run=0; longest_quiet=0
