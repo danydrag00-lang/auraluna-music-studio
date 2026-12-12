@@ -213,9 +213,10 @@ def recorded_pedal_ends(notes,controls,frames):
         ends.append(min(frames/SR,n.end+tail))
     return ends
 
-def render(root,bank,notes,frames,rng,pedal_controls=None,solo_sleep=False):
+def render(root,bank,notes,frames,rng,pedal_controls=None,solo_sleep=False,output=None):
     root=Path(root);rows=index(str(root),bank)
-    out=np.zeros((frames,2),np.float32)
+    out=np.zeros((frames,2),np.float32) if output is None else output
+    if out.shape!=(frames,2) or out.dtype!=np.float32:raise ValueError("Invalid render destination")
     last=None
     audited=set()
     previous_by_pitch={}
