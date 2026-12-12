@@ -447,7 +447,7 @@ def clean_track(x,name):
         if denoise=="gentle" or (denoise=="auto" and not stable_sleep_piano):x,restoration=restore_noise(x,gentle=True)
         else:restoration={"status":"bypassed_dry_piano_reference"}
     elif name not in ("bansuri","singing_bowls"):x,restoration=restore_noise(x)
-    if dry_sleep_piano and name=="steinway_b" and os.environ.get("AURALUNA_CHATGPT_SCORE")=="1":
+    if dry_sleep_piano and name=="steinway_b" and (stable_sleep_piano or os.environ.get("AURALUNA_CHATGPT_SCORE")=="1"):
         # Warm reference timbre: measured recording has ~99.46% spectral
         # power below 1 kHz. Start with conservative shaping rather than
         # force exact matching or erase natural acoustic overtones.
@@ -455,12 +455,13 @@ def clean_track(x,name):
         # Preserve the acoustic harmonics; add body rather than over-darkening.
         # Parallel low shelf using a first-order low-pass; unity at high frequencies.
         warmth=sosfilt(butter(1,200,fs=SR,btype="lowpass",output="sos"),x,axis=0)
-        warmth_db=-1.0 if stable_sleep_piano else 1.5
+        warmth_db=1.0 if stable_sleep_piano else 1.5
         x=x+(10**(warmth_db/20)-1)*warmth
         brightness=sosfilt(butter(2,[2000,4000],fs=SR,btype="bandpass",output="sos"),x,axis=0)
-        x=x-(1-10**(-2/20))*brightness
+        attack_cut_db=2.5 if stable_sleep_piano else 2.0
+        x=x-(1-10**(-attack_cut_db/20))*brightness
         x=sosfilt(butter(2,5500,fs=SR,btype="lowpass",output="sos"),x,axis=0).astype(np.float32)
-        restoration["reference_tone"]={"highpass_hz":40,"low_shelf_approx_db":warmth_db,"low_shelf_hz":200,"attack_band_reduction_db":2,"attack_band_hz":[2000,4000],"lowpass_hz":5500,"scope":"Warm acoustic reference EQ; measured output comparison required"}
+        restoration["reference_tone"]={"highpass_hz":40,"low_shelf_approx_db":warmth_db,"low_shelf_hz":200,"attack_band_reduction_db":attack_cut_db,"attack_band_hz":[2000,4000],"lowpass_hz":5500,"scope":"Warm acoustic reference EQ; measured output comparison required"}
     # Conservative adaptive EQ enhancer, operating on existing acoustic energy.
     # No exciter, saturation, stereo widening, or artificial reverberation.
     if dry_sleep_piano and not stable_sleep_piano and name=="steinway_b" and os.environ.get("AURALUNA_ACOUSTIC_ENHANCER","auto")=="auto":
