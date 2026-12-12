@@ -1,5 +1,5 @@
 """Local CPU neural studio. No cloud compute, shell input or public listener."""
-import hashlib, json, os, secrets, subprocess, sys, threading, uuid, webbrowser, time, re
+import hashlib, json, os, secrets, subprocess, sys, threading, uuid, webbrowser, time, re, math, shutil, tempfile
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -39,7 +39,7 @@ def library_entry(job):
     try:
         report=json.loads((folder/"completed.json").read_text())
         if report["quality"]["release_verification"]["status"]!="verified" or not audio.is_file() or not audio.stat().st_size:return None
-        item=dict(job=job,seconds=report["seconds"],created=audio.stat().st_mtime,bytes=audio.stat().st_size,revision=report.get("quality",{}).get("quality_revision"))
+        item=dict(job=job,seconds=report["seconds"],created=audio.stat().st_mtime,bytes=audio.stat().st_size,revision=report.get("quality",{}).get("quality_revision"),nature_layers=report.get("quality",{}).get("nature_layers_db",{}))
         try:
             meta=json.loads((folder/"local_metadata.json").read_text())
             item.update(prompt=meta.get("prompt",""),elapsed=meta.get("elapsed"))
@@ -50,6 +50,59 @@ def library_entry(job):
 def library():
     return sorted((item for folder in (ROOT/"jobs").iterdir() if folder.is_dir() and (item:=library_entry(folder.name)) is not None),key=lambda x:x["created"],reverse=True)
 
+NATURE_RECORDINGS={
+    "rain":"e521a313e4cd15c363a7da705bb90adb608179be7234166125952c65261fee72",
+    "ocean":"2b9667a0a5e5145ad01f96d6f20c44363df248c956393777c4794793fa346eae",
+    "river":"faef986a4de5fe6f234b61a5565da3d08268562b5c7da3c9a5ae88dae2eac3f5",
+    "forest":"700202f721d9e4b85e345a8a6334d72708d4b092a260f469e75cc5ce1f167fc6",
+}
+
+def validate_nature_layers(layers):
+    if not isinstance(layers,dict) or any(k not in NATURE_RECORDINGS or type(v) not in (int,float) or not math.isfinite(v) or not -30<=v<=6 for k,v in layers.items()):
+        raise ValueError("Invalid nature sound selection or volume (-30 to +6 dB)")
+    return dict(layers)
+
+def install_nature_layers(layers,repo=None,root=None):
+    """Install checked-in, rights-screened source recordings without network or paid API."""
+    layers=validate_nature_layers(layers)
+    if not layers:return {}
+    repo=Path(repo) if repo is not None else ENGINE.parents[1]
+    root=Path(root) if root is not None else ROOT
+    catalogue={item["id"]:item for item in json.loads((repo/"catalog"/"index.json").read_text())}
+    selected={}
+    for name in layers:
+        identity=NATURE_RECORDINGS[name]
+        item=catalogue.get(identity)
+        relative="audio/"+identity+".wav"
+        if not item or item.get("instrument")!=name or item.get("path")!=relative or item.get("rights_verified") is not True or item.get("technical_verified") is not True or item.get("license") not in ("CC0-1.0","Public domain") or not item.get("source"):
+            raise RuntimeError("Nature recording licence or identity unavailable: "+name)
+        source=repo/relative
+        folder=root/"nature"/name
+        folder.mkdir(parents=True,exist_ok=True)
+        dest=folder/(identity+".wav")
+        def matches(path):
+            if not path.is_file():return False
+            with path.open("rb") as f:return hashlib.file_digest(f,"sha256").hexdigest()==identity
+        if not matches(dest):
+            if not matches(source):raise RuntimeError("Verified local nature recording missing or invalid: "+name+". Pull the complete repository before generating.")
+            with tempfile.NamedTemporaryFile(dir=folder,suffix=".tmp",delete=False) as f:
+                tmp=Path(f.name)
+                try:
+                    with source.open("rb") as src:shutil.copyfileobj(src,f)
+                    f.flush()
+                    if not matches(tmp):raise RuntimeError("Nature recording copy checksum failed")
+                    os.replace(tmp,dest)
+                finally:tmp.unlink(missing_ok=True)
+        licenses=root/"licenses"
+        licenses.mkdir(parents=True,exist_ok=True)
+        record=dict(item,category="nature/"+name,file=str(dest.relative_to(root)),commercial_use=True,attribution_required=False)
+        license_path=licenses/(identity+".json")
+        tmp=license_path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(record,indent=2))
+        os.replace(tmp,license_path)
+        selected[name]=identity
+    return selected
+
 DEFAULT_BRIEF="Warm acoustic Steinway piano for deep sleep; coherent melody, gentle consonant harmony, natural decay, soft dynamics and connected phrases."
 
 def compile_prompt(prompt):
@@ -59,8 +112,8 @@ def compile_prompt(prompt):
         raise ValueError("Local beta supports acoustic sleep piano")
     # Negated instrumentation is permitted; positive unsupported requests are not.
     cleaned=re.sub(r"\b(?:no|without|avoid|exclude)\b[^.!;\n]*","",prompt,flags=re.I)
-    if re.search(r"\b(harp|flute|cello|guitar|rain|ocean|forest|bansuri|drums|vocals|singing)\b",cleaned,re.I):
-        raise ValueError("Local beta supports solo acoustic sleep piano only")
+    if re.search(r"\b(harp|flute|cello|guitar|bansuri|drums|vocals|singing)\b",cleaned,re.I):
+        raise ValueError("Local studio supports acoustic sleep piano with optional recorded nature sounds")
     explicit=re.search(r"\b(\d{2,3})\s*bpm\b",prompt,re.I)
     soft=bool(re.search(r"\b(?:soft piano|soft acoustic piano|very soft|felt(?:-like)? piano|delicate|featherlight|ultra soft)\b",cleaned,re.I))
     bpm=int(explicit.group(1)) if explicit else 60
@@ -269,6 +322,8 @@ def run_job(r,prompt="",profile=None,resume=0):
         log=ROOT/"logs"/(r["job"]+".log")
         with log.open("x") as f:
             print(f"NEW COMPOSITION · {r['job']} · no previous score or rendered audio reused",file=f,flush=True) if not allowed else print(f"NEW RENDER · {r['job']} · explicitly imported MIDI",file=f,flush=True)
+            nature_selection=install_nature_layers(r.get("nature_layers",{}))
+            if nature_selection:print("Nature recordings: "+json.dumps(nature_selection),file=f,flush=True)
             if r.get("subscription_composer"):
                 from subscription_composer import codex_command,write_score,apply_melody_edits,can_revise_melody,recent_melodies,creative_direction,continuation_context,assemble_continuous_score,validate_continuation
                 import tempfile
@@ -371,7 +426,7 @@ def run_job(r,prompt="",profile=None,resume=0):
                 if STATE["state"]=="STOPPING":
                     STATE["state"]="CANCELLED";return
                 STATE.update(phase="rendering",progress=45 if r.get("subscription_composer") else 0)
-                PROCESS=subprocess.Popen(command(r,70),env=dict(ENV,AURALUNA_RESUME_ATTEMPT=str(resume),AURALUNA_CHATGPT_SCORE="1" if r.get("chatgpt_score") else "0",AURALUNA_REFERENCE_MASTER="1" if (profile or {}).get("reference_master",bool(r.get("subscription_composer"))) else "0",AURALUNA_SLEEP_TOUCH=(profile or {}).get("touch","gentle"),AURALUNA_SLEEP_DENOISE=(profile or {}).get("denoise","auto"),AURALUNA_SPEAKER_BALANCE=(profile or {}).get("speaker_balance","auto"),AURALUNA_ACOUSTIC_ENHANCER=(profile or {}).get("enhancer","auto"),AURALUNA_SLEEP_REVERB=(profile or {}).get("reverb","off")),stdout=f,stderr=subprocess.STDOUT,start_new_session=True)
+                PROCESS=subprocess.Popen(command(r,70),env=dict(ENV,AURALUNA_NATURE_SELECTION=json.dumps(nature_selection),AURALUNA_RESUME_ATTEMPT=str(resume),AURALUNA_CHATGPT_SCORE="1" if r.get("chatgpt_score") else "0",AURALUNA_REFERENCE_MASTER="1" if (profile or {}).get("reference_master",bool(r.get("subscription_composer"))) else "0",AURALUNA_SLEEP_TOUCH=(profile or {}).get("touch","gentle"),AURALUNA_SLEEP_DENOISE=(profile or {}).get("denoise","auto"),AURALUNA_SPEAKER_BALANCE=(profile or {}).get("speaker_balance","auto"),AURALUNA_ACOUSTIC_ENHANCER=(profile or {}).get("enhancer","auto"),AURALUNA_SLEEP_REVERB=(profile or {}).get("reverb","off")),stdout=f,stderr=subprocess.STDOUT,start_new_session=True)
             code=PROCESS.wait()
         with LOCK:
             if STATE["state"]=="STOPPING":STATE["state"]="CANCELLED"
@@ -394,17 +449,30 @@ def run_job(r,prompt="",profile=None,resume=0):
             STATE["finished"]=time.monotonic()
 HTML="""<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>Auraluna Local Studio</title><style>
 body{background:#101014;color:#eee;font:16px system-ui;max-width:720px;margin:60px auto;padding:20px}textarea,select,button{font:inherit;border:1px solid #555;border-radius:9px;padding:12px;color:#eee;background:#202025}textarea{width:95%;min-height:100px}button{background:#a51e40;cursor:pointer;margin:12px 8px 12px 0}button:disabled{opacity:.45}pre{white-space:pre-wrap;color:#aaa;font-size:12px;max-height:220px;overflow:auto}a{color:#ff8eab}audio{width:100%}
-</style><h1>Auraluna Music Studio</h1><p>Local studio · Reference wind-down piano · no paid API</p><p>Experimental solo Steinway deep sleep. Prompts must describe quiet piano sleep music; other instruments and ambience are not supported in this release.</p><textarea id=p>Soft acoustic wind-down piano at 60 BPM, sparse legato notes, warm middle register, no repeating melodic hooks or metallic ringing</textarea><p><label>Duration <select id=d><option value=300>5 minutes</option><option value=1200>20 minutes (experimental)</option><option value=1800>30 minutes (experimental)</option><option value=3600>60 minutes (experimental)</option></select></label></p><p><label>Piano touch <select id=touch><option value=auto>Automatic from prompt</option><option value=gentle>Soft acoustic piano</option><option value=expressive>Natural expressive piano</option></select></label></p><p><label>Noise reduction <select id=nr><option value=auto>Automatic — preserve music</option><option value=gentle>Gentle</option><option value=off>Off (natural piano)</option></select></label></p><p><label>Speaker balance <select id=sb><option value=auto>Automatic left/right correction</option><option value=off>Original stereo balance</option></select></label></p><p><label>Acoustic enhancer <select id=enh><option value=auto>Automatic — natural clarity and body</option><option value=off>Off — original tone</option></select></label></p><p><label>Reverb <select id=rv><option value=off>Natural dry piano</option><option value=soft>Soft room</option><option value=warm>Warm room</option></select></label></p><h2>Composer</h2><p><label>Mastering <select id=master><option value=reference>Reference · −16 LUFS / −1.2 dBTP / 6.4 LU target (ChatGPT)</option><option value=sleep>Quiet sleep · −25 LUFS / −8 dBTP</option></select></label></p><p><label>Composition source <select id=source><option value=neural>Existing trained composer</option><option value=subscription>ChatGPT Plus — automatic (Codex)</option><option value=chatgpt>Import existing MIDI (render supplied melody)</option></select></label></p><section id=subscription hidden><p>Automatic composition and local rendering. Initial Codex CLI installation and ChatGPT sign-in required. Supports 5, 20, 30 and 60 minutes. Long-form is experimental; context-aware passages extend one new master score within the current job, never repeated audio loops or saved compositions. Longer requests may use more included Codex allowance. No paid API fallback.</p><p>Subscription-only preference saved: no paid API fallback. Keep paid credit balance at zero and automatic credit reload disabled in your ChatGPT account. Billing settings are not independently verified by Auraluna.</p></section><section id=chatgpt hidden><p>Compose in your existing ChatGPT conversation, then upload its original MIDI score. No API key or additional OpenAI charges. This is a manual transfer, not a connection to your subscription.</p><button id=brief type=button>Copy ChatGPT composition request</button><p><input id=score type=file accept=".mid,.midi,audio/midi"></p><p id=score-status></p></section><button id=g>Generate New Music</button><button id=c>Stop</button><p>Every automatic generation creates a new composition. Failed or stopped jobs are not resumed. Your verified music library is preserved.</p><p id=s>Ready</p><p id=profile></p><p id=timing aria-live="polite">Elapsed: —</p><progress id=progress max=100 value=0 style="width:100%"></progress><div id=o></div><pre id=l></pre><hr><h2>My Music Library</h2><button id=refresh>Refresh library</button><p id=library-status>Loading saved music…</p><div id=library></div><script>
+</style><h1>Auraluna Music Studio</h1><p>Local studio · Reference wind-down piano · no paid API</p><p>Experimental Steinway deep sleep with optional recorded nature ambience. Select nature layers below; the composer writes the piano independently.</p><textarea id=p>Soft acoustic wind-down piano at 60 BPM, sparse legato notes, warm middle register, no repeating melodic hooks or metallic ringing</textarea><p><label>Duration <select id=d><option value=300>5 minutes</option><option value=1200>20 minutes (experimental)</option><option value=1800>30 minutes (experimental)</option><option value=3600>60 minutes (experimental)</option></select></label></p><p><label>Piano touch <select id=touch><option value=auto>Automatic from prompt</option><option value=gentle>Soft acoustic piano</option><option value=expressive>Natural expressive piano</option></select></label></p><p><label>Noise reduction <select id=nr><option value=auto>Automatic — preserve music</option><option value=gentle>Gentle</option><option value=off>Off (natural piano)</option></select></label></p><p><label>Speaker balance <select id=sb><option value=auto>Automatic left/right correction</option><option value=off>Original stereo balance</option></select></label></p><p><label>Acoustic enhancer <select id=enh><option value=auto>Automatic — natural clarity and body</option><option value=off>Off — original tone</option></select></label></p><p><label>Reverb <select id=rv><option value=off>Natural dry piano</option><option value=soft>Soft room</option><option value=warm>Warm room</option></select></label></p><h2>Nature sounds</h2><p>Optional real recordings, mixed independently with the piano. Select one or more; leave all unchecked for piano only.</p><div id=nature-controls></div><p style="color:#aaa;font-size:13px">0 dB is the balanced background level, not full-volume audio. Each slider adjusts the selected recording independently.</p><h2>Composer</h2><p><label>Mastering <select id=master><option value=reference>Reference · −16 LUFS / −1.2 dBTP / 6.4 LU target (ChatGPT)</option><option value=sleep>Quiet sleep · −25 LUFS / −8 dBTP</option></select></label></p><p><label>Composition source <select id=source><option value=neural>Existing trained composer</option><option value=subscription>ChatGPT Plus — automatic (Codex)</option><option value=chatgpt>Import existing MIDI (render supplied melody)</option></select></label></p><section id=subscription hidden><p>Automatic composition and local rendering. Initial Codex CLI installation and ChatGPT sign-in required. Supports 5, 20, 30 and 60 minutes. Long-form is experimental; context-aware passages extend one new master score within the current job, never repeated audio loops or saved compositions. Longer requests may use more included Codex allowance. No paid API fallback.</p><p>Subscription-only preference saved: no paid API fallback. Keep paid credit balance at zero and automatic credit reload disabled in your ChatGPT account. Billing settings are not independently verified by Auraluna.</p></section><section id=chatgpt hidden><p>Compose in your existing ChatGPT conversation, then upload its original MIDI score. No API key or additional OpenAI charges. This is a manual transfer, not a connection to your subscription.</p><button id=brief type=button>Copy ChatGPT composition request</button><p><input id=score type=file accept=".mid,.midi,audio/midi"></p><p id=score-status></p></section><button id=g>Generate New Music</button><button id=c>Stop</button><p>Every automatic generation creates a new composition. Failed or stopped jobs are not resumed. Your verified music library is preserved.</p><p id=s>Ready</p><p id=profile></p><p id=timing aria-live="polite">Elapsed: —</p><progress id=progress max=100 value=0 style="width:100%"></progress><div id=o></div><pre id=l></pre><hr><h2>My Music Library</h2><button id=refresh>Refresh library</button><p id=library-status>Loading saved music…</p><div id=library></div><script>
 const token="__TOKEN__",q=id=>document.getElementById(id);
 async function api(path,body){let r=await fetch(path,{method:body===undefined?'GET':'POST',headers:{'Content-Type':'application/json','X-Auraluna-Token':token},...(body===undefined?{}:{body:JSON.stringify(body)})});let j=await r.json();if(!r.ok)throw Error(r.status===403?'Session expired. Refresh this page to reconnect.':j.error||'Request failed');return j}
+const natureOptions={rain:"Gentle rain",ocean:"Ocean waves",river:"Babbling stream",forest:"Woodland birds"};
+const natureControls=q('nature-controls');
+for(const [key,name] of Object.entries(natureOptions)){
+  const row=document.createElement('div');row.style.cssText='display:flex;align-items:center;gap:12px;margin:12px 0;flex-wrap:wrap';
+  const label=document.createElement('label');label.style.minWidth='160px';
+  const check=document.createElement('input');check.type='checkbox';check.id='nature-'+key;
+  label.append(check,' '+name);
+  const slider=document.createElement('input');slider.type='range';slider.min=-30;slider.max=6;slider.step=1;slider.value=-3;slider.id='volume-'+key;slider.disabled=true;slider.setAttribute('aria-label',name+' volume');slider.style.flex='1';
+  const value=document.createElement('output');value.style.minWidth='48px';value.textContent='−3 dB';
+  check.onchange=()=>{slider.disabled=!check.checked};slider.oninput=()=>{value.textContent=(Number(slider.value)>0?'+':'')+slider.value+' dB'};
+  row.append(label,slider,value);natureControls.append(row);
+}
+function natureLayers(){return Object.fromEntries(Object.keys(natureOptions).filter(k=>q('nature-'+k).checked).map(k=>[k,Number(q('volume-'+k).value)]))}
 let last='';
-async function loadLibrary(){try{const j=await api('/library');q('library-status').textContent=j.items.length+' verified saved productions';const rows=j.items.map(t=>{const row=document.createElement('section');row.style.cssText='border-bottom:1px solid #444;padding:16px 0';const h=document.createElement('strong');h.textContent='Deep Sleep Piano · '+fmt(t.seconds);const detail=document.createElement('p');detail.textContent=new Date(t.created*1000).toLocaleString()+' · '+(t.bytes/1e6).toFixed(1)+' MB'+(typeof t.elapsed==='number'?' · Generated in '+fmt(t.elapsed):'');const desc=document.createElement('p');desc.textContent=(t.prompt||'Previously generated music')+' · ID '+t.job;const a=document.createElement('audio');a.controls=true;a.preload='none';a.src='/audio/'+t.job;const b=document.createElement('a');b.href=a.src;b.download='auraluna-'+t.job+'.m4a';b.textContent='Download music';row.append(h,detail,desc,a,b);return row});q('library').replaceChildren(...rows)}catch(e){q('library-status').textContent=e.message}}
+async function loadLibrary(){try{const j=await api('/library');q('library-status').textContent=j.items.length+' verified saved productions';const rows=j.items.map(t=>{const row=document.createElement('section');row.style.cssText='border-bottom:1px solid #444;padding:16px 0';const h=document.createElement('strong');h.textContent='Deep Sleep Piano'+(Object.keys(t.nature_layers||{}).length?' + '+Object.keys(t.nature_layers).map(k=>natureOptions[k]||k).join(' + '):'')+' · '+fmt(t.seconds);const detail=document.createElement('p');detail.textContent=new Date(t.created*1000).toLocaleString()+' · '+(t.bytes/1e6).toFixed(1)+' MB'+(typeof t.elapsed==='number'?' · Generated in '+fmt(t.elapsed):'');const desc=document.createElement('p');desc.textContent=(t.prompt||'Previously generated music')+' · ID '+t.job;const a=document.createElement('audio');a.controls=true;a.preload='none';a.src='/audio/'+t.job;const b=document.createElement('a');b.href=a.src;b.download='auraluna-'+t.job+'.m4a';b.textContent='Download music';row.append(h,detail,desc,a,b);return row});q('library').replaceChildren(...rows)}catch(e){q('library-status').textContent=e.message}}
 q('refresh').onclick=loadLibrary;
 const fmt=n=>{n=Math.max(0,Math.floor(n));return [Math.floor(n/3600),Math.floor(n%3600/60),n%60].map(x=>String(x).padStart(2,'0')).join(':')};
-async function poll(){try{let j=await api('/status');q('s').textContent=j.state+(j.error?' · '+j.error:'')+(j.job?' · ID '+j.job:'');q('g').disabled=['RUNNING','STOPPING'].includes(j.state);q('c').disabled=j.state!=='RUNNING';q('l').textContent=j.log||'';q('profile').textContent=j.profile?'Applied profile: '+j.profile.bpm+' BPM · '+j.profile.touch+' touch · noise reduction: '+j.profile.denoise+' · reverb: '+j.profile.reverb+' · '+j.profile.brief:'';q('timing').textContent='Elapsed: '+(j.elapsed==null?'—':fmt(j.elapsed))+(j.phase?' · '+j.phase:'')+(j.totalSections?' · '+j.completedSections+'/'+j.totalSections:'')+(j.composeAttempt?' · Composition attempt '+j.composeAttempt+'/'+j.composeAttempts:'')+(j.revisionFeedback?' · '+j.revisionFeedback:'');q('progress').value=j.state==='COMPLETE'?100:(j.progress||0);if(j.state==='COMPLETE'&&last!==j.job){last=j.job;let a=document.createElement('audio');a.controls=true;a.src='/audio/'+j.job;let b=document.createElement('a');b.href=a.src;b.download='auraluna-'+j.job+'.m4a';b.textContent='Download music';q('o').replaceChildren(a,b);await loadLibrary();}}catch(e){q('s').textContent=e.message}}
+async function poll(){try{let j=await api('/status');q('s').textContent=j.state+(j.error?' · '+j.error:'')+(j.job?' · ID '+j.job:'');q('g').disabled=['RUNNING','STOPPING'].includes(j.state);q('c').disabled=j.state!=='RUNNING';q('l').textContent=j.log||'';q('profile').textContent=j.profile?'Applied profile: '+j.profile.bpm+' BPM · '+j.profile.touch+' touch · noise reduction: '+j.profile.denoise+' · reverb: '+j.profile.reverb+' · nature: '+(Object.keys(j.profile.nature_layers||{}).map(k=>natureOptions[k]||k).join(', ')||'none')+' · '+j.profile.brief:'';q('timing').textContent='Elapsed: '+(j.elapsed==null?'—':fmt(j.elapsed))+(j.phase?' · '+j.phase:'')+(j.totalSections?' · '+j.completedSections+'/'+j.totalSections:'')+(j.composeAttempt?' · Composition attempt '+j.composeAttempt+'/'+j.composeAttempts:'')+(j.revisionFeedback?' · '+j.revisionFeedback:'');q('progress').value=j.state==='COMPLETE'?100:(j.progress||0);if(j.state==='COMPLETE'&&last!==j.job){last=j.job;let a=document.createElement('audio');a.controls=true;a.src='/audio/'+j.job;let b=document.createElement('a');b.href=a.src;b.download='auraluna-'+j.job+'.m4a';b.textContent='Download music';q('o').replaceChildren(a,b);await loadLibrary();}}catch(e){q('s').textContent=e.message}}
 q('source').onchange=()=>{q('chatgpt').hidden=q('source').value!=='chatgpt';q('subscription').hidden=q('source').value!=='subscription'};
 q('brief').onclick=async()=>{const brief='Create an original solo acoustic piano MIDI file for Auraluna, '+q('d').value+' seconds, 60 BPM. Follow my uploaded deep sleep piano reference: C4–C5 melodic register, C2–C3 open bass, pentatonic/modal harmony, gentle legato, slowly changing chords, soft dynamics, no repeated hooks or abrupt pitch changes, natural phrasing with breathing spaces, no strong final cadence. Keep the entire piece continuous and original, not looped. Provide a downloadable .mid file, not code alone. My musical request: '+q('p').value;try{await navigator.clipboard.writeText(brief);q('score-status').textContent='Request copied. Paste into ChatGPT.'}catch(e){q('score-status').textContent=brief}};
-q('g').onclick=async()=>{q('g').disabled=true;try{const data={prompt:q('p').value,seconds:Number(q('d').value),denoise:q('nr').value,speaker_balance:q('sb').value,enhancer:q('enh').value,reverb:q('rv').value,touch:q('touch').value,mastering:q('master').value,source:q('source').value};if(data.source==='chatgpt'){const f=q('score').files[0];if(!f||f.size>1048576)throw Error('Select a MIDI file under 1 MB');const bytes=new Uint8Array(await f.arrayBuffer());let raw='';for(let i=0;i<bytes.length;i+=8192)raw+=String.fromCharCode(...bytes.subarray(i,i+8192));data.midi=btoa(raw)}await api('/generate',data);q('o').replaceChildren();await poll()}catch(e){q('s').textContent=e.message;q('g').disabled=false}};
+q('g').onclick=async()=>{q('g').disabled=true;try{const data={prompt:q('p').value,seconds:Number(q('d').value),denoise:q('nr').value,speaker_balance:q('sb').value,enhancer:q('enh').value,reverb:q('rv').value,touch:q('touch').value,mastering:q('master').value,source:q('source').value,nature_layers:natureLayers()};if(data.source==='chatgpt'){const f=q('score').files[0];if(!f||f.size>1048576)throw Error('Select a MIDI file under 1 MB');const bytes=new Uint8Array(await f.arrayBuffer());let raw='';for(let i=0;i<bytes.length;i+=8192)raw+=String.fromCharCode(...bytes.subarray(i,i+8192));data.midi=btoa(raw)}await api('/generate',data);q('o').replaceChildren();await poll()}catch(e){q('s').textContent=e.message;q('g').disabled=false}};
 q('c').onclick=async()=>{try{await api('/stop',{});await poll()}catch(e){q('s').textContent=e.message}};
 setInterval(poll,2500);poll();loadLibrary();
 </script>"""
@@ -472,7 +540,9 @@ class Handler(BaseHTTPRequestHandler):
                     profile["reverb"]="off"
                     profile["enhancer"]="off"
                     if profile["denoise"]=="auto":profile["denoise"]="off"
-                r=normalize(dict(engine="trained",preset="deep_sleep",bpm=profile["bpm"],instruments=["steinway_b"],nature="none",seconds=data["seconds"],format="m4a",aac_mode="balanced",mastering="sleep",variations=1,job=uuid.uuid4().hex,prompt=prompt))
+                nature_layers=validate_nature_layers(data.get("nature_layers",{}))
+                profile["nature_layers"]=nature_layers
+                r=normalize(dict(engine="trained",preset="deep_sleep",bpm=profile["bpm"],instruments=["steinway_b"],nature="none",nature_layers=nature_layers,seconds=data["seconds"],format="m4a",aac_mode="balanced",mastering="sleep",variations=1,job=uuid.uuid4().hex,prompt=prompt))
                 source=data.get("source","neural")
                 if source not in ("neural","chatgpt","subscription"):raise ValueError("Invalid composition source")
                 mastering=data.get("mastering","reference" if source=="subscription" else "sleep")
