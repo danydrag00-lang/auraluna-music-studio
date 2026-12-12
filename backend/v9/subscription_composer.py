@@ -175,6 +175,10 @@ def repair_repeated_melody(notes,seconds,bpm):
             if motif in first and i>=first[motif]+4:pairs.append((first[motif],i))
             else:first.setdefault(motif,i)
         return pairs
+    def leaps(line):
+        return [i for i in range(len(line)-1) if line[i+1].start-line[i].end<2 and abs(line[i+1].pitch-line[i].pitch)>7]
+    def repairable(issue):
+        return issue.startswith(("Repeated same-pitch","Large connected melody leaps"))
     def consonant(n,p):
         # Use only pitch classes already sounding in the accompaniment,
         # or supported consonant thirds/fifths/sixths above its bass.
@@ -192,16 +196,22 @@ def repair_repeated_melody(notes,seconds,bpm):
     for _ in range(12):
         line=upper()
         repeated=duplicates(line)
-        if not repeated:
+        jumps=leaps(line)
+        if not repeated and not jumps:
             if not review_continuity(notes) and not musical_expression_review(notes,seconds)["concerns"]:
                 return edits
             break
         if time.monotonic()>deadline:break
         targets=Counter(i for _,later in repeated for i in range(later,later+4))
+        for j in jumps:
+            targets[j]+=2
+            targets[j+1]+=2
         best=None
         for i,_coverage in targets.most_common(20):
             n=line[i];old=n.pitch
-            for p in range(max(60,old-4),min(72,old+4)+1):
+            # A displaced note may require more than four semitones of correction.
+            radius=12 if any(i in (j,j+1) for j in jumps) else 4
+            for p in range(max(60,old-radius),min(72,old+radius)+1):
                 if time.monotonic()>deadline:break
                 if p==old or p%12 not in vocabulary or not consonant(n,p):continue
                 # Avoid changing which note is the top of a simultaneous chord.
@@ -210,10 +220,11 @@ def repair_repeated_melody(notes,seconds,bpm):
                 if any(abs(p-m.pitch)>7 for m in neighbors):continue
                 n.pitch=p
                 try:
-                    remaining=len(duplicates(upper()))
-                    if remaining>=len(repeated):continue
+                    revised=upper()
+                    remaining=len(duplicates(revised))+len(leaps(revised))
+                    if remaining>=len(repeated)+len(jumps):continue
                     issues=review_continuity(notes)
-                    if any(not x.startswith("Repeated same-pitch") for x in issues):continue
+                    if any(not repairable(x) for x in issues):continue
                     expression=musical_expression_review(notes,seconds)
                     if expression["concerns"]:continue
                     cost=(remaining, sum(max(0,abs(p-m.pitch)-4) for m in neighbors),abs(p-old),-counts[p%12])
@@ -244,7 +255,7 @@ def write_score(data,path,seconds,bpm):
     if len(groups)/seconds>2:raise ValueError(f"Wind-down onset rate {len(groups)/seconds:.2f}/s exceeds reference 2/s; use fewer distinct attacks")
     concerns=review_continuity(track.notes)
     repairs=[]
-    if concerns and all(c.startswith("Repeated same-pitch") for c in concerns):
+    if concerns and all(c.startswith(("Repeated same-pitch","Large connected melody leaps")) for c in concerns):
         repairs=repair_repeated_melody(track.notes,seconds,bpm)
         if repairs:
             print("LOCAL MUSICAL REPAIR: "+json.dumps(repairs),flush=True)
@@ -255,4 +266,5 @@ def write_score(data,path,seconds,bpm):
     midi.instruments.append(track)
     tmp=path.with_suffix(".tmp.mid");midi.write(str(tmp));os.replace(tmp,path)
     expression["local_motif_repairs"]=repairs
+    expression["local_melody_repairs"]=repairs
     path.with_suffix(".expression.json").write_text(json.dumps(expression,indent=2))
