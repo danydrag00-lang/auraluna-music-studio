@@ -285,6 +285,37 @@ class ContinuousSubscriptionRegression(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"Overlapping same piano key"):
             validate_rows(new,300,100,200,prefix)
 
+    def test_musical_quality_scopes_corrections(self):
+        from musical_quality import inspect,apply_edits
+        rows=[dict(pitch=36,start=0.,end=4.,velocity=46),
+              dict(pitch=60,start=0.,end=1.,velocity=35),
+              dict(pitch=71,start=1.1,end=3.5,velocity=35),
+              dict(pitch=70,start=1.2,end=3.5,velocity=30)]
+        issues=inspect(rows)["issues"]
+        self.assertIn("connected_leap",{x["kind"] for x in issues})
+        self.assertIn("bass_masks_melody",{x["kind"] for x in issues})
+        self.assertIn("sustained_close_semitone",{x["kind"] for x in issues})
+        edits=[{"index":0,"field":"velocity","value":34},
+               {"index":2,"field":"pitch","value":67}]
+        corrected=apply_edits(rows,edits,issues)
+        self.assertEqual(rows[0]["velocity"],46)
+        self.assertEqual(corrected[0]["velocity"],34)
+        self.assertEqual(corrected[2]["pitch"],67)
+        self.assertEqual(corrected[1],rows[1])
+        self.assertEqual(corrected[3],rows[3])
+        self.assertEqual(inspect(corrected)["issues"],[])
+        with self.assertRaises(ValueError):
+            apply_edits(rows,[{"index":1,"field":"start","value":1}],issues)
+
+    def test_musical_quality_allows_short_passing_dissonance(self):
+        from musical_quality import inspect
+        rows=[dict(pitch=48,start=0.,end=4.,velocity=29),
+              dict(pitch=64,start=0.,end=1.2,velocity=38),
+              dict(pitch=65,start=1.,end=1.3,velocity=36),
+              dict(pitch=67,start=1.4,end=2.8,velocity=39)]
+        self.assertEqual(inspect(rows)["issues"],[])
+        self.assertFalse(inspect(rows)["artistic_approval"])
+
     def test_pedal_state_crosses_continuation(self):
         from long_subscription import validate_pedal
         prior=validate_pedal([{"time":98.,"value":80}],[],0,100,300)
