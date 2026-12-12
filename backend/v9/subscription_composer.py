@@ -11,7 +11,11 @@ def melodic_identity(notes):
         groups[-1].append(n)
     line=[max(g,key=lambda n:n.pitch) for g in groups]
     intervals=[b.pitch-a.pitch for a,b in zip(line,line[1:])]
-    return {"opening":[n.pitch for n in line[:12]],"intervals":intervals,
+    gaps=[max(.001,b.start-a.start) for a,b in zip(line,line[1:])]
+    rhythm=[-1 if b/a<.72 else (1 if b/a>1.4 else 0) for a,b in zip(gaps,gaps[1:])]
+    shape=[0 if d==0 else (1 if d>0 else -1)*(1 if abs(d)<=2 else 2) for d in intervals]
+    gestures=Counter(tuple(zip(shape[i:i+6],rhythm[i:i+6])) for i in range(max(0,len(rhythm)-5)))
+    return {"opening":[n.pitch for n in line[:12]],"intervals":intervals,"shape":shape,"rhythm":rhythm,"gestures":gestures,
             "grams":Counter(tuple(intervals[i:i+5]) for i in range(max(0,len(intervals)-4)))}
 
 def melody_similarity(a,b):
@@ -23,8 +27,16 @@ def melody_similarity(a,b):
     coverage=overlap/max(1,min(sum(ga.values()),sum(gb.values())))
     ia,ib=a["intervals"],b["intervals"]
     opening=SequenceMatcher(None,ia[:16],ib[:16],autojunk=False).ratio() if min(len(ia),len(ib))>=10 else 0.
-    return {"motif_coverage":coverage,"opening_similarity":opening,
-            "duplicate":bool((min(len(ia),len(ib))>=10 and coverage>=.65) or (min(len(ia),len(ib))>=12 and opening>=.90 and coverage>=.35))}
+    sa,sb=a["shape"],b["shape"]
+    contour=SequenceMatcher(None,sa[:16],sb[:16],autojunk=False).ratio() if min(len(sa),len(sb))>=12 else 0.
+    ra,rb=a["rhythm"],b["rhythm"]
+    rhythm=SequenceMatcher(None,ra[:15],rb[:15],autojunk=False).ratio() if min(len(ra),len(rb))>=12 else 0.
+    ca,cb=a["gestures"],b["gestures"]
+    gesture=sum((ca&cb).values())/max(1,min(sum(ca.values()),sum(cb.values())))
+    # Require joint evidence; shared gentle stepwise contour alone is normal.
+    same_phrase=min(len(ia),len(ib))>=12 and contour>=.85 and rhythm>=.80 and (coverage>=.25 or gesture>=.40)
+    return {"motif_coverage":coverage,"opening_similarity":opening,"opening_contour":contour,"opening_rhythm":rhythm,"gesture_coverage":gesture,
+            "duplicate":bool((min(len(ia),len(ib))>=10 and coverage>=.65) or (min(len(ia),len(ib))>=12 and opening>=.90 and coverage>=.35) or same_phrase or (min(len(ia),len(ib))>=16 and gesture>=.65))}
 
 def recent_melodies(target,limit=80):
     import pretty_midi
@@ -45,8 +57,9 @@ def creative_direction(job,attempt,history):
     contour=rng.choice(("slow rising question then descending answer","descending opening with a gently rising response","arch-shaped lyrical phrase","sustained opening tone followed by small moving steps","two related asymmetrical phrases"))
     harmony=rng.choice(("common-tone chord movement","gentle plagal movement","slow relative-major/minor colour changes","modal suspended and added-sixth harmonies","stepwise bass with common upper tones"))
     opening=rng.choice(("single singing note with a delayed bass response","two soft melody notes over a sustained bass","quiet broken fifth leading into a legato line","melody enters over a held inner voice"))
-    avoid=[h["opening"] for _,h in history[:12]]
-    return f"New original song identity (creative seed {job}:{attempt}). Suggested tonal centre: {key}. Phrase contour: {contour}. Harmony approach: {harmony}. Opening texture: {opening}. Treat these as creative directions, not rigid templates; explicit user musical preferences take precedence. Do not reproduce or transpose these earlier opening melodies (MIDI pitches): {avoid}. Invent a genuinely new upper line, not just new accompaniment."
+    phrasing=rng.choice(("long held opening, short connected answer, spacious landing","short gentle pickup, expanding note lengths, held arrival","two unequal-length lyrical gestures joined by a common tone","slow opening descent, delayed answering rise, longer closing tone","alternating sustained and moving tones with an unhurried final descent"))
+    avoid=[{"pitches":h["opening"],"intervals":h["intervals"][:16],"rhythm_changes":h["rhythm"][:15]} for _,h in history[:12]]
+    return f"New original song identity (creative seed {job}:{attempt}). Suggested tonal centre: {key}. Phrase contour: {contour}. Harmony approach: {harmony}. Opening texture: {opening}. Melodic rhythm and phrase architecture: {phrasing}. Treat these as creative directions, not rigid templates; explicit user musical preferences take precedence. Do not reproduce, transpose, or lightly paraphrase these earlier melodic openings: {avoid}. Start with a distinct melodic idea before choosing the chords. Develop a new interval sequence, new note-length pattern and different phrase landing tones. A different key, bass, instrument tone or tempo is not a new melody. Keep the new line lyrical and internally coherent, not random."
 
 def codex_command(prompt,seconds,bpm,work,feedback="",previous=None):
     exe=shutil.which("codex") or next((str(p) for p in [Path("/opt/homebrew/bin/codex"),Path("/usr/local/bin/codex")] if p.is_file()),None)
@@ -318,7 +331,7 @@ def write_score(data,path,seconds,bpm,history=None):
         duplicates=[x for x in comparisons if x["duplicate"]]
         if duplicates:
             closest=max(duplicates,key=lambda x:x["motif_coverage"])
-            raise ValueError(f"Cross-song similarity: previous song {closest['job']} has {closest['motif_coverage']:.0%} matching interval motifs; invent a new melody and phrase contour, not a transposition")
+            raise ValueError(f"Cross-song similarity: previous song {closest['job']} has similar melodic identity (interval motifs {closest['motif_coverage']:.0%}, opening contour {closest['opening_contour']:.0%}, opening rhythm {closest['opening_rhythm']:.0%}, joint gestures {closest['gesture_coverage']:.0%}); invent a new melodic theme and rhythmic phrasing, not a transposition")
         expression["cross_song_review"]={"compared":len(comparisons),"maximum_motif_coverage":max((x["motif_coverage"] for x in comparisons),default=0.),"status":"passed","scope":"Symbolic interval fingerprints; not proof of perceptual uniqueness"}
     midi.instruments.append(track)
     tmp=path.with_suffix(".tmp.mid");midi.write(str(tmp));os.replace(tmp,path)
