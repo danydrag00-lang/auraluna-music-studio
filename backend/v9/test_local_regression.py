@@ -4,6 +4,27 @@ from producer_brain import shape_sleep, evaluate
 from request import normalize, command
 
 class Regression(unittest.TestCase):
+    def test_automatic_same_job_recovery(self):
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+        import local_studio as studio
+        self.assertIsNone(studio.recovery_diagnosis("No space left on device"))
+        self.assertIsNone(studio.recovery_diagnosis("Codex usage limit"))
+        self.assertIsNotNone(studio.recovery_diagnosis("Composition rejected after 3 attempts"))
+        self.assertIsNotNone(studio.recovery_diagnosis("Encoded audio exceeds true-peak ceiling"))
+        request={"job":"samejob"}
+        for outcome,expected in (("COMPLETE",2),("FAILED",3),("CANCELLED",1)):
+            calls=[]
+            state={"job":"samejob","state":"RUNNING","workerActive":True}
+            def fake_run(r,prompt,profile,resume):
+                calls.append((r["job"],resume))
+                state.update(state=outcome if len(calls)>1 or outcome=="CANCELLED" else "FAILED",error="Composition rejected",finished=1)
+            with tempfile.TemporaryDirectory() as temp, patch.object(studio,"ROOT",Path(temp)), patch.object(studio,"STATE",state), patch.object(studio,"run_job",side_effect=fake_run):
+                studio.run_with_recovery(request)
+            self.assertEqual(calls,[("samejob",i) for i in range(expected)])
+            self.assertFalse(state["workerActive"])
+
     def test_local_nature_mixer_and_verified_install(self):
         import hashlib,json,tempfile
         from pathlib import Path
