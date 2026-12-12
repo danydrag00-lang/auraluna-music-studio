@@ -122,11 +122,13 @@ def run_job(r,prompt="",profile=None,resume=0):
         log=ROOT/"logs"/(r["job"]+".log")
         with log.open("a" if resume else "w") as f:
             if r.get("subscription_composer"):
-                from subscription_composer import codex_command,write_score,apply_melody_edits,can_revise_melody
+                from subscription_composer import codex_command,write_score,apply_melody_edits,can_revise_melody,recent_melodies,creative_direction
                 import tempfile
                 target=ROOT/"jobs"/r["job"]/"chatgpt_score.mid"
                 target.parent.mkdir(parents=True,exist_ok=True)
                 if not target.exists():
+                    history=recent_melodies(target)
+                    print(f"Musical identity: comparing against {len(history)} earlier local scores",file=f,flush=True)
                     feedback=""
                     previous=None
                     for attempt in range(1,4):
@@ -136,7 +138,8 @@ def run_job(r,prompt="",profile=None,resume=0):
                             STATE.update(phase="checking ChatGPT login",composeAttempt=attempt,composeAttempts=3,progress=3)
                         with tempfile.TemporaryDirectory(prefix="auraluna-compose-") as scratch:
                             work=Path(scratch)
-                            cmd,env=codex_command(prompt,r["seconds"],r["bpm"],work,feedback=feedback,previous=previous)
+                            direction=creative_direction(r["job"],attempt,history)
+                            cmd,env=codex_command(prompt+"\n"+direction,r["seconds"],r["bpm"],work,feedback=feedback,previous=previous)
                             with LOCK:
                                 if STATE["state"]=="STOPPING":
                                     STATE["state"]="CANCELLED";return
@@ -179,7 +182,7 @@ def run_job(r,prompt="",profile=None,resume=0):
                             try:
                                 result=json.loads((work/"score.json").read_text())
                                 candidate=apply_melody_edits(previous,result) if previous is not None else result
-                                write_score(candidate,target,r["seconds"],r["bpm"])
+                                write_score(candidate,target,r["seconds"],r["bpm"],history=history)
                             except (ValueError,KeyError,TypeError) as exc:
                                 feedback=str(exc)[:1200]
                                 # Only repair a structurally valid score whose sole
