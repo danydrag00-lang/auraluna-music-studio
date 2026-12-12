@@ -122,7 +122,7 @@ def run_job(r,prompt="",profile=None,resume=0):
         log=ROOT/"logs"/(r["job"]+".log")
         with log.open("a" if resume else "w") as f:
             if r.get("subscription_composer"):
-                from subscription_composer import codex_command,write_score,apply_melody_edits
+                from subscription_composer import codex_command,write_score,apply_melody_edits,can_revise_melody
                 import tempfile
                 target=ROOT/"jobs"/r["job"]/"chatgpt_score.mid"
                 target.parent.mkdir(parents=True,exist_ok=True)
@@ -183,8 +183,8 @@ def run_job(r,prompt="",profile=None,resume=0):
                             except (ValueError,KeyError,TypeError) as exc:
                                 feedback=str(exc)[:1200]
                                 # Only repair a structurally valid score whose sole
-                                # remaining objection is a repeated melodic motif.
-                                if candidate is not None and feedback.startswith("Melody continuity: Repeated same-pitch") and ";" not in feedback:
+                                # remaining objections are repairable melodic motifs or leaps.
+                                if candidate is not None and can_revise_melody(feedback):
                                     previous=candidate
                                     (target.parent/"rejected_score.json").write_text(json.dumps(candidate))
                                 else:
