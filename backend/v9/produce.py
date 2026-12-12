@@ -476,7 +476,7 @@ for v in range(1,a.variations+1):
     expressive_subscription=external_score is not None and a.mastering=="sleep"
     reference_master=expressive_subscription and os.environ.get("AURALUNA_REFERENCE_MASTER","1")=="1"
     if expressive_subscription:target_lufs=-16.0 if reference_master else -25.0
-    loud_min,loud_max=(-17.,-15.) if reference_master else (-30.,-24.)
+    loud_min,loud_max=(-16.5,-15.5) if reference_master else (-30.,-24.)
     preferred_range=6.4 if reference_master else 8.0
     true_peak_limit=-8.0 if a.mastering=="sleep" else (-2.0 if ai_score is not None else -1.0)
     if a.mastering=="original":target_lufs,true_peak_limit=STYLE_PROFILES[a.preset][1:3]
@@ -616,7 +616,13 @@ for v in range(1,a.variations+1):
                 # Whole-track time axis: soften the first minute, including the first seam.
                 # Start audibly, then smoothly approach the normal body level.
                 intro=np.clip(ix/(min(60.,a.seconds)*SR),0.,1.)
-                x*= (10**((-3.*(.5+.5*np.cos(np.pi*intro)))/20))[:,None]
+                if reference_master:
+                    # Broad opening touch, not a copied reference waveform.
+                    # Softer first seconds and smooth recovery into the body.
+                    opening_t=ix/SR
+                    opening_db=np.interp(opening_t,[0.,1.,3.,5.,8.,12.],[-4.,-4.,-3.,-1.8,-.8,0.])
+                    x*=10**(opening_db[:,None]/20)
+                else:x*= (10**((-3.*(.5+.5*np.cos(np.pi*intro)))/20))[:,None]
             limit=10**(peak_ceiling/20)
             if not np.isfinite(x).all():raise RuntimeError("Invalid samples in master")
             stats["limited_samples"]+=int(np.count_nonzero(np.abs(x)>limit))
@@ -916,6 +922,7 @@ for v in range(1,a.variations+1):
             quality["warnings"].append("Persistent low-mid tonal concentration: audition individual instruments; not proof of noise.")
         eq_report["bands"]=[{k:b[k] for k in ("name","hz","max_cut_db","max_applied_cut_db")} for b in eq_bands]
     quality["progressive_audio_review"]=progressive_report
+    if reference_master:quality["reference_acoustic_targets"]={"warmth_band_hz":[60,250],"warmth_fraction_target":.35,"stereo_correlation_target":.29,"channel_imbalance_target_db":.03,"opening":"gentle first 12 seconds, original melody","scope":"Guidance, not hard gates; actual decoded stereo and tonal measurements required"}
     quality["equalisation"]=eq_report
     quality["mastering"]={"profile":a.mastering,"gain_db":master_gain,"sample_ceiling_dbfs":peak_ceiling,"fade_in_seconds":fade_in,"fade_out_seconds":fade_out,"scope":"Gain, soft sample peak shaping and fades; YouTube additionally uses peak-constrained constant-gain normalization; YouTube uses 4x oversampled limiting and decoded peak verification."}
     if normalization is not None:
@@ -977,7 +984,7 @@ for v in range(1,a.variations+1):
         if not loud_min<=loud["integrated_lufs"]<=loud_max:failures.append(f"master loudness outside delivery tolerance: {loud['integrated_lufs']:.1f} LUFS (expected {loud_min} to {loud_max})")
         if reference_master:
             quality["reference_mastering"]={"target_lufs":-16.0,"true_peak_ceiling_dbtp":-1.2,"target_range_lu":6.4,"measured_lufs":loud["integrated_lufs"],"measured_true_peak_dbtp":loud["true_peak_dbtp"],"measured_range_lu":loud.get("range_lu"),"scope":"Reference targets; natural dynamics take priority over artificially forcing LRA or peak"}
-            if loud.get("range_lu") is not None and abs(loud["range_lu"]-preferred_range)>1.0:quality["warnings"].append("Reference LRA differs from 6.4 LU; natural dynamics preserved.")
+            if loud.get("range_lu") is not None and abs(loud["range_lu"]-preferred_range)>.5:quality["warnings"].append("Reference LRA differs from 6.4 LU; natural dynamics preserved.")
         if loud.get("range_lu") is None:failures.append("loudness range unavailable")
         elif a.seconds>=30 and loud["range_lu"]>14:failures.append("excessive sleep loudness range")
         elif a.seconds>=30 and loud["range_lu"]>8:quality["warnings"].append("Sleep loudness range exceeds preferred 8 LU target after bounded mastering revisions")
