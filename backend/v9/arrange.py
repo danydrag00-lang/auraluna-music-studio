@@ -469,7 +469,7 @@ def clean_track(x,name):
         clarity=float(power[(hz>=700)&(hz<1800)].sum()/total_power)
         harshness=float(power[(hz>=2000)&(hz<4000)].sum()/total_power)
         # Small corrections only, conditional on measured band energy.
-        body_db=min(1.,max(0.,10*math.log10(.22/max(body,1e-9)))) if body>.025 else 0.
+        body_db=float(np.clip(10*math.log10(.22/max(body,1e-9)),-1.5,.5)) if body>.025 else 0.
         clarity_db=min(.8,max(0.,10*math.log10(.09/max(clarity,1e-9)))) if clarity>.01 and harshness<.035 else 0.
         harsh_db=min(1.5,max(0.,10*math.log10(max(harshness,1e-9)/.05)))
         original=x.copy()
@@ -481,7 +481,30 @@ def clean_track(x,name):
         delta=float(np.sum((x-original)**2,dtype=np.float64)/max(np.sum(original**2,dtype=np.float64),1e-20))
         applied=bool(np.isfinite(x).all() and delta<=.02)
         if not applied:x=original
-        restoration["acoustic_enhancer"]={"status":"applied" if applied and max(body_db,clarity_db,harsh_db)>=.05 else ("unchanged" if applied else "bypassed_signal_protection"),"body_fraction":body,"clarity_fraction":clarity,"harshness_fraction":harshness,"body_gain_db":body_db if applied else 0.,"clarity_gain_db":clarity_db if applied else 0.,"harshness_cut_db":harsh_db if applied else 0.,"relative_difference_energy":delta,"scope":"Adaptive low-gain acoustic EQ; no new harmonics; listening verification required"}
+        restoration["acoustic_enhancer"]={"status":"applied" if applied and max(abs(body_db),clarity_db,harsh_db)>=.05 else ("unchanged" if applied else "bypassed_signal_protection"),"body_fraction":body,"clarity_fraction":clarity,"harshness_fraction":harshness,"body_gain_db":body_db if applied else 0.,"clarity_gain_db":clarity_db if applied else 0.,"harshness_cut_db":harsh_db if applied else 0.,"relative_difference_energy":delta,"scope":"Adaptive low-gain acoustic EQ; no new harmonics; listening verification required"}
+    # Recover modest width already present in authentic stereo piano samples.
+    # No delayed copies, Haas effect, phase inversion or synthetic ambience.
+    if dry_sleep_piano and name=="steinway_b" and os.environ.get("AURALUNA_ACOUSTIC_ENHANCER","auto")=="auto":
+        mid=(x[:,0]+x[:,1])*.5
+        side=(x[:,0]-x[:,1])*.5
+        me=float(np.mean(mid*mid,dtype=np.float64))
+        se=float(np.mean(side*side,dtype=np.float64))
+        ratio=se/max(me,1e-20)
+        width=min(1.30,max(1.,math.sqrt(.16/max(ratio,1e-12)))) if .005<ratio<.16 else 1.
+        # Preserve centre and low-frequency stability; enhance only existing
+        # upper side information using a zero-phase filter.
+        if width>1.01:
+            from scipy.signal import sosfiltfilt
+            upper_side=sosfiltfilt(butter(2,180,fs=SR,btype="highpass",output="sos"),side)
+            addition=(width-1)*upper_side
+            candidate=x.copy()
+            candidate[:,0]+=addition
+            candidate[:,1]-=addition
+            total=float(np.mean(candidate*candidate,dtype=np.float64))
+            mono_loss=10*math.log10(max(me,1e-20)/max(total,1e-20))
+            if np.isfinite(candidate).all() and mono_loss>=-3.:x=candidate
+            else:width=1.
+        restoration["natural_stereo"]={"side_gain":width,"input_side_mid_energy_ratio":ratio,"scope":"Existing stereo side energy only; mono centre preserved; no synthetic room"}
     # Solo piano only: correct persistent speaker imbalance without narrowing
     # stereo, adding artificial width, changing timing, or boosting a dead channel.
     if dry_sleep_piano and name=="steinway_b" and os.environ.get("AURALUNA_SPEAKER_BALANCE","auto")=="auto":
