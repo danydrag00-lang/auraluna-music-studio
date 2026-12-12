@@ -15,7 +15,7 @@ def codex_command(prompt,seconds,bpm,work,feedback="",previous=None):
     if previous is not None:
         schema={"type":"object","properties":{"edits":{"type":"array","items":{"type":"object","properties":{"index":{"type":"integer"},"pitch":{"type":"integer"}},"required":["index","pitch"],"additionalProperties":False}}},"required":["edits"],"additionalProperties":False}
     (work/"schema.json").write_text(json.dumps(schema))
-    brief=f"""Compose original solo acoustic piano JSON note data only. Binding reference profile: wind-down piano, from Designing Instrumental Piano Music for Deep Sleep sections 5–8 and Designing Music for Deep Sleep sections 4–6 (2026-12-11). Duration {seconds} seconds; tempo {bpm} BPM (56–64). Plan harmony and two independent hands before emitting notes. Target 1–2 distinct onset groups per second, never above 2 on average, with varied spacing and no clear beat accents. Keep the background melody in MIDI 60–72 (C4–C5), phrase range about a sixth, legato only, no staccato, ornaments, accents or sudden register changes. Bass MIDI 36–48 (C2–C3), single notes or open fifths; no close simultaneous intervals below C3. Inner voice may sit between bass and melody. Keep pp–mp with narrow velocity differences, bass softer, no climaxes or long crescendos. One chord per 2–4 bars (8–16 beats), diatonic/modal/pentatonic, open fifths/add2/6/9; avoid dense low chords or strong V–I closure. Strictly no same-pitch melody sequence of 4–8 notes occurring twice, even with different rhythm. Change pitches on every return; avoid a foreground tune that can be hummed. Prefer gradually evolving broken-chord texture and moving inner voice. Aim for 2–4 seconds true silence per minute, distributed naturally; do not fill gaps with pads. Start within 1 second, final note ends within 5 seconds of duration, leave harmony suspended or open and let the sound decay. No abrupt loudness or texture changes. MIDI pitches and velocities integers, start/end absolute seconds, velocities 25–48. For re-struck keys release the first note at least 10 ms before the next attack; different keys may overlap for legato. Before returning, mentally check each upper onset sequence against all earlier 4-note sequences, including overlapping ones, and revise duplicates. No tools, shell commands, file changes or network calls. Return schema data only. User musical preferences subordinate to binding reference: {prompt}"""
+    brief=f"""Compose original solo acoustic piano JSON note data only. Binding reference profile: wind-down piano, from Designing Instrumental Piano Music for Deep Sleep sections 5–8 and Designing Music for Deep Sleep sections 4–6 (2026-12-11). Duration {seconds} seconds; tempo {bpm} BPM (56–64). Plan harmony and two independent hands before emitting notes. Think in musical sentences, not a stream of valid notes: establish a quiet question, let a contrasting answer grow out of its final tone, and allow the harmony to breathe. Let a few longer notes carry across harmonic changes. Use gentle local shaping within each phrase: softer beginnings, a subtle expressive centre, relaxed release. Prefer a few carefully placed notes over constant activity. Do not manufacture random timing or velocity variation. Choose each note for its relationship to the preceding note and the currently sounding harmony. Target 1–2 distinct onset groups per second, never above 2 on average, with varied spacing and no clear beat accents. Keep the background melody in MIDI 60–72 (C4–C5), phrase range about a sixth, legato only, no staccato, ornaments, accents or sudden register changes. Bass MIDI 36–48 (C2–C3), single notes or open fifths; no close simultaneous intervals below C3. Inner voice may sit between bass and melody. Keep pp–mp with narrow velocity differences, bass softer, no climaxes or long crescendos. One chord per 2–4 bars (8–16 beats), diatonic/modal/pentatonic, open fifths/add2/6/9; avoid dense low chords or strong V–I closure. Strictly no same-pitch melody sequence of 4–8 notes occurring twice, even with different rhythm. Change pitches on every return; avoid a foreground tune that can be hummed. Prefer gradually evolving broken-chord texture and moving inner voice. Aim for 2–4 seconds true silence per minute, distributed naturally; do not fill gaps with pads. Start within 1 second, final note ends within 5 seconds of duration, leave harmony suspended or open and let the sound decay. No abrupt loudness or texture changes. MIDI pitches and velocities integers, start/end absolute seconds, velocities 25–48. For re-struck keys release the first note at least 10 ms before the next attack; different keys may overlap for legato. Before returning, mentally check each upper onset sequence against all earlier 4-note sequences, including overlapping ones, and revise duplicates. No tools, shell commands, file changes or network calls. Return schema data only. User musical preferences subordinate to binding reference: {prompt}"""
     if previous is not None:
         brief=f"""You are revising an original piano score, not composing a replacement. The complete indexed note data follows. Only edit upper melody pitches at the later occurrences of the flagged repeated motifs. Preserve bass, note timing, velocities and all unaffected notes. Choose consonant pitches consistent with the simultaneously sounding harmony and neighbouring melody; no octave shifts, no new notes, no deletions. Check the entire resulting upper line for duplicate 4–8 note sequences and connected leaps. Return only JSON edits, each index referring to its zero-based original note row. Use as few edits as possible, maximum eight. Reference rules remain binding. Rejection: {feedback}
 Original score: {json.dumps(previous["notes"],separators=(",",":"))}"""
@@ -81,6 +81,51 @@ def review_continuity(notes):
     if muddy:concerns.append("Close overlapping bass intervals below C3 at "+str(muddy[:8]))
     return concerns
 
+def musical_expression_review(notes,seconds):
+    """Measure score-level musical expression; not an artistic listening verdict.
+    Keep independent hands and assess only connected upper-line intervals."""
+    import statistics
+    from producer_brain import reference_wind_down
+    ordered=sorted(notes,key=lambda n:(n.start,-n.pitch))
+    groups=[]
+    for n in ordered:
+        if not groups or n.start-groups[-1][0].start>.08:groups.append([])
+        groups[-1].append(n)
+    upper=[max(g,key=lambda n:n.pitch) for g in groups if max(n.pitch for n in g)>=60]
+    lower=[n for n in notes if n.pitch<60]
+    pairs=[(a,b) for a,b in zip(upper,upper[1:]) if b.start-a.end<2]
+    steps=[abs(b.pitch-a.pitch) for a,b in pairs]
+    connected=sum(b.start-a.end<=.15 for a,b in pairs)/max(1,len(pairs))
+    small=sum(0<d<=4 for d in steps)/max(1,len(steps))
+    short=sum(n.end-n.start<.22 for n in upper)/max(1,len(upper))
+    # Persistent minor seconds and tritones may be harsh; brief passing
+    # dissonance and consonant open accompaniment are allowed.
+    overlap=harsh=0.
+    for i,n in enumerate(ordered):
+        for m in ordered[i+1:]:
+            if m.start>=n.end:break
+            duration=min(n.end,m.end)-m.start
+            if duration<.35:continue
+            overlap+=duration
+            if abs(n.pitch-m.pitch) in (1,6,13):harsh+=duration
+    dissonance=harsh/max(overlap,1e-9)
+    velocity_spread=max((n.velocity for n in upper),default=0)-min((n.velocity for n in upper),default=0)
+    accents=[round(b.start,2) for a,b in pairs if b.velocity-a.velocity>14]
+    ref=reference_wind_down(upper,seconds)
+    concerns=[]
+    if len(steps)>=8 and small<.55:concerns.append("Upper melody lacks stepwise or third-based movement")
+    if len(pairs)>=8 and connected<.35:concerns.append("Upper melody sounds detached; use longer legato connections within phrases")
+    if len(upper)>=8 and short>.20:concerns.append("Too many short upper notes; sustain the melody")
+    if overlap>=5 and dissonance>.28:concerns.append("Persistent harsh harmonic intervals")
+    if len(accents)>=3:concerns.append("Repeated abrupt melody accents at "+str(accents[:8]))
+    return {"connected_fraction":connected,"small_interval_fraction":small,
+            "short_note_fraction":short,"persistent_dissonance_fraction":dissonance,
+            "upper_velocity_spread":velocity_spread,"accent_times":accents,
+            "upper_mean_velocity":statistics.mean(n.velocity for n in upper) if upper else None,
+            "lower_mean_velocity":statistics.mean(n.velocity for n in lower) if lower else None,
+            "reference_phrase_review":ref["melody_rules"],"concerns":concerns,
+            "scope":"Symbolic expression proxies; actual acoustic and human listening verification required"}
+
 def resolve_key_releases(notes,bpm):
     """Release a key just before its next attack; do not change pitches or attacks.
     Reject simultaneous duplicate attacks and impossibly short re-strikes.
@@ -122,5 +167,8 @@ def write_score(data,path,seconds,bpm):
     if len(groups)/seconds>2:raise ValueError(f"Wind-down onset rate {len(groups)/seconds:.2f}/s exceeds reference 2/s; use fewer distinct attacks")
     concerns=review_continuity(track.notes)
     if concerns:raise ValueError("Melody continuity: "+"; ".join(concerns))
+    expression=musical_expression_review(track.notes,seconds)
+    if expression["concerns"]:raise ValueError("Musical expression: "+"; ".join(expression["concerns"]))
     midi.instruments.append(track)
     tmp=path.with_suffix(".tmp.mid");midi.write(str(tmp));os.replace(tmp,path)
+    path.with_suffix(".expression.json").write_text(json.dumps(expression,indent=2))
