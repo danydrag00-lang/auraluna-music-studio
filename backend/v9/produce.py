@@ -952,6 +952,41 @@ for v in range(1,a.variations+1):
                 if opening["status"]=="passed" and loud_min<=out_lufs<=loud_max and tp<=true_peak_limit and out_range<=8 and not audit["events"]:
                     accepted=True
                     break
+        # For short masters, independently control the intro and body after
+        # normalization. Raising the body rather than the intro resolves the
+        # competing peak/loudness objectives without changing the score.
+        if reference_master and a.seconds<=60 and not accepted:
+            repaired=folder/"shorts_balanced.part.flac"
+            run(["ffmpeg","-y","-loglevel","error","-i",str(temp),"-c:a","flac",str(repaired)],folder/"export.log")
+            cuts={}
+            body_gain=0.
+            intro_cut=0.
+            for balance_attempt in range(6):
+                opening=opening_review(temp)
+                for event in opening.get("peak_note_events",[]):
+                    t=event["seconds"]
+                    cuts[t]=min(18.,cuts.get(t,0.)+event["attenuation_db"])
+                if opening["relative_to_body_peak_db"]>6:
+                    intro_cut=min(12.,intro_cut+opening["relative_to_body_peak_db"]-5.)
+                body_gain=max(-3.,min(10.,body_gain+max(-2.,min(3.,target_lufs-out_lufs))))
+                # Smooth body gain after the protected first five seconds.
+                start=min(5.,a.seconds*.2)
+                ramp=min(5.,a.seconds*.2)
+                terms=[f"{body_gain:.3f}*max(0,min(1,(t-{start:.3f})/{ramp:.3f}))",f"-{intro_cut:.3f}*max(0,min(1,({start+ramp:.3f}-t)/{ramp:.3f}))"]
+                base="volume='pow(10,("+"+".join(terms)+")/20)':eval=frame"
+                if cuts:base+=","+opening_peak_filter(cuts)
+                filters=base+","+master_filter_tail(0.,pre_peak,codec_padding_db)
+                run(["ffmpeg","-y","-loglevel","error","-i",str(repaired),"-af",filters,*codec,str(temp)],folder/"export.log")
+                out_lufs,tp,out_range=measure_audio(temp)
+                opening=opening_review(temp)
+                audit=review_sleep_master(temp,SR)
+                local_repairs.append({"shorts_body_balance":balance_attempt+1,"body_gain_db":body_gain,"lufs":out_lufs,"peak_dbtp":tp,"opening":opening["status"],"after_events":audit["events"]})
+                print(f"Shorts body balance {balance_attempt+1}: {out_lufs:.1f} LUFS, {tp:.1f} dBTP, opening {opening['status']}",flush=True)
+                if opening["status"]=="passed" and loud_min<=out_lufs<=loud_max and tp<=true_peak_limit and out_range<=8 and not audit["events"]:
+                    accepted=True
+                    break
+                if tp>true_peak_limit:codec_padding_db=encoded_peak_padding(codec_padding_db,tp,true_peak_limit)
+            repaired.unlink(missing_ok=True)
         if tp>true_peak_limit:raise RuntimeError(f"Encoded audio exceeds true-peak ceiling after bounded post-limiter retries: {tp:.1f} dBTP (limit {true_peak_limit:.1f}); lossless source retained")
         normalization={"target_lufs":target_lufs,"input_lufs":source_lufs,"input_true_peak_dbtp":source_peak,"input_range_lu":source_range,"applied_gain_db":gain,"pre_encode_true_peak_budget_dbtp":pre_peak-codec_padding_db,"post_limiter_padding_db":codec_padding_db,"peak_constrained":gain<(target_lufs-adjusted_lufs)-0.05,"verified_true_peak_dbtp":tp,"limiter_oversampling":4,"encoding_attempts":sum(x["encoding_attempts"] for x in dynamics),"dynamics_revisions":dynamics,"local_repairs":local_repairs,"dynamics_gate_passed":accepted}
         # Retain lossless source until final release succeeds, for diagnosis/resume.
