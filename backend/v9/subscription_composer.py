@@ -101,5 +101,14 @@ def write_score(data,path,seconds,bpm):
     if len(groups)/seconds>2:raise ValueError(f"Wind-down onset rate {len(groups)/seconds:.2f}/s exceeds reference 2/s; use fewer distinct attacks")
     concerns=review_continuity(track.notes)
     if concerns:raise ValueError("Melody continuity: "+"; ".join(concerns))
+    # Optional explicit pedal data for continuous score authoring. Legacy
+    # note-only requests retain their existing behaviour.
+    previous=-1.
+    for event in data.get("pedal",[]):
+        t,v=event["time"],event["value"]
+        if type(t) not in (int,float) or not math.isfinite(t) or not 0<=t<seconds or t<=previous or type(v)!=int or not 0<=v<=127:
+            raise ValueError("Invalid master pedal control")
+        track.control_changes.append(pm.ControlChange(64,v,t))
+        previous=t
     midi.instruments.append(track)
     tmp=path.with_suffix(".tmp.mid");midi.write(str(tmp));os.replace(tmp,path)
