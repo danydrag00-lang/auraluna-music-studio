@@ -518,6 +518,11 @@ for v in range(1,a.variations+1):
     if done.exists() and final.exists():continue
     loops={name:get_loop(name) for name in layers}
     layer_scale=max(1,math.sqrt(sum(10**(gain/10) for gain in layers.values())))
+    auto_nature=bool(loops) and bool(mood) and os.environ.get("AURALUNA_NATURE_AUTOMIX")=="1"
+    if auto_nature:
+        from nature_automix import NatureAutoMix
+        nature_mixer=NatureAutoMix(SR,loops)
+        print("Automatic nature mixing: analysing rendered music dynamics",flush=True)
     total=a.seconds*SR
     pos=0
     intermediate=folder/"master.part.flac"
@@ -650,9 +655,9 @@ for v in range(1,a.variations+1):
             x=x[:max(0,total-pos)].copy()
             if not len(x):return
             ix=np.arange(pos,pos+len(x))
-            for index,(name,loop) in enumerate(loops.items()):
-                # Preserve the field recording's own natural dynamics.
-                contribution=loop[ix%len(loop)]*(10**(layers[name]/20)/layer_scale)
+            backgrounds={name:loop[ix%len(loop)]*(10**(layers[name]/20)/layer_scale) for name,loop in loops.items()}
+            if auto_nature:backgrounds=nature_mixer.mix(x,backgrounds)
+            for name,contribution in backgrounds.items():
                 if name in nature_writers:nature_writers[name].write(contribution)
                 x+=contribution
             if eq_enabled:
@@ -1009,6 +1014,7 @@ for v in range(1,a.variations+1):
     quality["nature_layers_db"]=layers
     quality["nature_recordings"]=json.loads(os.environ.get("AURALUNA_NATURE_SELECTION","{}"))
     quality["nature_mix_normalization"]=layer_scale
+    quality["nature_automix"]=nature_mixer.report() if auto_nature else {"enabled":False}
     if longest_quiet>20*SR:quality["warnings"].append("Extended quiet passage; listen to verify it is intentional.")
     if stats["limited_samples"]>stats["samples"]*.01:quality["warnings"].append("Frequent peak limiting; review dynamics.")
     similarities=[x["similarity"] for k,x in state["sections"].items() if k.startswith(f"{v}:") and x.get("similarity") is not None]
