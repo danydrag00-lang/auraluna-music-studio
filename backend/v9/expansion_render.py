@@ -257,6 +257,9 @@ def render(root,bank,notes,frames,rng,pedal_controls=None,solo_sleep=False):
             next_same[n.pitch]=n.start
     for i,n in enumerate(ordered):
         if not 0<=n.start<n.end or not 1<=n.velocity<=127:raise ValueError("Invalid note")
+        # Reference soft touch: preserve relative expression, but avoid hard sample layers.
+        velocity=min(38,max(22,round(26+(n.velocity-26)*.65))) if gentle else n.velocity
+        if gentle and n.pitch<60:velocity=max(18,velocity-4)
         eligible=[r for r in rows if abs(r["midi"]-n.pitch)<=3]
         if not eligible:raise RuntimeError("No verified recording within three semitones: "+bank+" "+str(n.pitch))
         if solo_sleep and bank=="steinway_b":
@@ -268,9 +271,10 @@ def render(root,bank,notes,frames,rng,pedal_controls=None,solo_sleep=False):
                 flutter=d.get("decay_flutter_db")
                 # Prefer stable tails within comparable dynamic layers, not a
                 # loud sample merely because its decay is steadier.
-                velocity_error=abs(dynamic(r)-n.velocity)
+                velocity_error=abs(dynamic(r)-velocity)
                 return (d["near_full_scale_fraction"]>.0001 or d["dc_offset"]>.01, d["terminal_noise_candidate"],
-                        velocity_error//12 if gentle else velocity_error,
+                        max(0,dynamic(r)-velocity-6) if gentle else 0,
+                        velocity_error//6 if gentle else velocity_error,
                         (flutter if flutter is not None else 1.0) if gentle else 0.,
                         velocity_error,abs(r["measured_midi"]-n.pitch),r["id"]==previous_by_pitch.get(n.pitch),r["id"])
             r=min(pool,key=rank)
@@ -312,10 +316,10 @@ def render(root,bank,notes,frames,rng,pedal_controls=None,solo_sleep=False):
         if solo_sleep and bank=="steinway_b":attack=.008+.010*max(0.,min(1.,(48-n.velocity)/24))
         if solo_sleep and bank=="steinway_b":
             # Gentle fade prevents a sharp attack; no synthetic vibrato or modulation.
-            attack=(.010+.008*max(0.,min(1.,(48-n.velocity)/24))) if gentle else (.022+.010*max(0.,min(1.,(48-n.velocity)/24)))
+            attack=(.020+.012*max(0.,min(1.,(48-velocity)/24))) if gentle else (.022+.010*max(0.,min(1.,(48-n.velocity)/24)))
         a=min(length//2,int(attack*SR))
         b=min(length//2,int(release*SR))
         if a:y[:a]*=(.5-.5*np.cos(np.linspace(0,np.pi,a)))[:,None]
         if b:y[-b:]*=(.5+.5*np.cos(np.linspace(0,np.pi,b)))[:,None]
-        out[start:start+length]+=y*(n.velocity/80)**.6
+        out[start:start+length]+=y*(velocity/80)**(.95 if gentle else .6)
     return out
