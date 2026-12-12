@@ -464,6 +464,11 @@ class Handler(BaseHTTPRequestHandler):
                 if touch=="gentle" and not re.search(r"\b\d{2,3}\s*bpm\b",prompt,re.I):profile["bpm"]=60
                 profile.update(denoise=data.get("denoise","auto"),speaker_balance=data.get("speaker_balance","auto"),enhancer=data.get("enhancer","auto"),reverb=data.get("reverb","off"))
                 if profile["enhancer"] not in ("auto","off") or profile["speaker_balance"] not in ("auto","off") or profile["denoise"] not in ("auto","gentle","off") or profile["reverb"] not in ("off","soft","warm"):raise ValueError("Invalid audio effect setting")
+                if profile["touch"]=="gentle":
+                    # Gentle sleep mode uses a dry, stable acoustic path.
+                    profile["reverb"]="off"
+                    profile["enhancer"]="off"
+                    if profile["denoise"]=="auto":profile["denoise"]="off"
                 r=normalize(dict(engine="trained",preset="deep_sleep",bpm=profile["bpm"],instruments=["steinway_b"],nature="none",seconds=data["seconds"],format="m4a",aac_mode="balanced",mastering="sleep",variations=1,job=uuid.uuid4().hex,prompt=prompt))
                 source=data.get("source","neural")
                 if source not in ("neural","chatgpt","subscription"):raise ValueError("Invalid composition source")
