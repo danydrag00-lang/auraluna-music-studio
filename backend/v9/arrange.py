@@ -442,7 +442,7 @@ def clean_track(x,name):
     x=sosfilt(butter(2,22,fs=SR,btype="highpass",output="sos"),x,axis=0).astype(np.float32)
     restoration={"status":"skipped_recorded_phrase"}
     if dry_sleep_piano and name=="steinway_b":
-        if os.environ.get("AURALUNA_SLEEP_DENOISE")=="gentle":x,restoration=restore_noise(x,gentle=True)
+        if os.environ.get("AURALUNA_SLEEP_DENOISE","auto") in ("auto","gentle"):x,restoration=restore_noise(x,gentle=True)
         else:restoration={"status":"bypassed_dry_piano_reference"}
     elif name not in ("bansuri","singing_bowls"):x,restoration=restore_noise(x)
     if dry_sleep_piano and name=="steinway_b" and os.environ.get("AURALUNA_CHATGPT_SCORE")=="1":
@@ -458,6 +458,28 @@ def clean_track(x,name):
         x=x-(1-10**(-2/20))*brightness
         x=sosfilt(butter(2,5500,fs=SR,btype="lowpass",output="sos"),x,axis=0).astype(np.float32)
         restoration["reference_tone"]={"highpass_hz":40,"low_shelf_approx_db":1.5,"low_shelf_hz":200,"attack_band_reduction_db":2,"attack_band_hz":[2000,4000],"lowpass_hz":5500,"scope":"Warm acoustic reference EQ; measured output comparison required"}
+    # Solo piano only: correct persistent speaker imbalance without narrowing
+    # stereo, adding artificial width, changing timing, or boosting a dead channel.
+    if dry_sleep_piano and name=="steinway_b" and os.environ.get("AURALUNA_SPEAKER_BALANCE","auto")=="auto":
+        blocks=x[:len(x)//SR*SR].reshape(-1,SR,2)
+        if len(blocks):
+            powers=np.mean(blocks*blocks,axis=1,dtype=np.float64)
+            active=powers.sum(axis=1)>max(float(np.max(powers.sum(axis=1)))*.01,1e-12)
+            both=active & (np.min(powers,axis=1)>1e-12)
+            if np.count_nonzero(both)>=3:
+                ratios=10*np.log10(powers[both,0]/powers[both,1])
+                imbalance=float(np.median(ratios))
+                global_ratio=10*math.log10(max(float(np.sum(powers[both,0])),1e-20)/max(float(np.sum(powers[both,1])),1e-20))
+                consistency=float(np.mean(np.sign(ratios)==np.sign(imbalance)))
+                # Do not correct deliberate note-by-note stereo placement.
+                # Attenuate only the louder channel, maximum 3 dB.
+                correction=min(3.,max(0.,min(abs(imbalance),abs(global_ratio))-.5)) if consistency>=.7 and imbalance*global_ratio>0 else 0.
+                channel=0 if imbalance>0 else 1
+                before=10*math.log10(max(float(np.mean(x[:,0]**2,dtype=np.float64)),1e-20)/max(float(np.mean(x[:,1]**2,dtype=np.float64)),1e-20))
+                if correction>0:x[:,channel]*=10**(-correction/20)
+                after=10*math.log10(max(float(np.mean(x[:,0]**2,dtype=np.float64)),1e-20)/max(float(np.mean(x[:,1]**2,dtype=np.float64)),1e-20))
+                restoration["speaker_balance"]={"status":"corrected" if correction>0 else "unchanged","left_minus_right_before_db":before,"left_minus_right_after_db":after,"persistent_fraction":consistency,"attenuation_db":correction,"scope":"Stereo-preserving constant gain; not physical speaker calibration"}
+            else:restoration["speaker_balance"]={"status":"insufficient_reliable_stereo_activity"}
     band=sosfilt(butter(2,[200,500],fs=SR,btype="bandpass",output="sos"),x,axis=0)
     fraction=float(np.mean(band*band,dtype=np.float64))/max(float(np.mean(x*x,dtype=np.float64)),1e-12)
     cut=0.
