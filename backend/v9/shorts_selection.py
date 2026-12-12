@@ -70,3 +70,37 @@ def save_feedback(root, job, video_id, metrics):
     with sqlite3.connect(Path(root)/"shorts_feedback.sqlite3") as db:
         db.execute("CREATE TABLE IF NOT EXISTS feedback (job TEXT, video_id TEXT, recorded_at TEXT DEFAULT CURRENT_TIMESTAMP, metrics TEXT, source TEXT)")
         db.execute("INSERT INTO feedback(job,video_id,metrics,source) VALUES(?,?,?,?)",(job,video_id,json.dumps(metrics),"manual_user_supplied"))
+
+def choose_hooks(candidates):
+    """Rank ten compact lead phrases without rendering ten full scores."""
+    from types import SimpleNamespace
+    if not isinstance(candidates,list) or len(candidates)!=10:raise ValueError("Expected ten short hooks")
+    ranked=[];seen=set()
+    for i,candidate in enumerate(candidates,1):
+        try:
+            rows=candidate["notes"]
+            if not isinstance(rows,list) or not 4<=len(rows)<=8:raise ValueError("Hook requires 4–8 lead notes")
+            for row in rows:
+                p,v,t,e=(row[k] for k in ("pitch","velocity","start","end"))
+                if type(p)!=int or type(v)!=int or not 60<=p<=72 or not 22<=v<=45 or not all(math.isfinite(x) for x in (t,e)) or not 0<=t<e<=5:raise ValueError("Invalid hook note")
+            rows=sorted(rows,key=lambda n:n["start"])
+            if rows[0]["start"]>.6 or rows[-1]["end"]<2 or any(b["start"]<a["end"]-.08 for a,b in zip(rows,rows[1:])):raise ValueError("Invalid hook phrasing")
+            intervals=tuple(b["pitch"]-a["pitch"] for a,b in zip(rows,rows[1:]))
+            if max(map(abs,intervals))>7 or intervals in seen:raise ValueError("Repeated or unsuitable hook")
+            seen.add(intervals)
+            score=rank_score([SimpleNamespace(**n) for n in rows],5)
+            ranked.append({"candidate":i,"notes":rows,**score})
+        except (ValueError,KeyError,TypeError,AttributeError):continue
+    if not ranked:raise ValueError("No Shorts candidate hook passed validation")
+    ranked.sort(key=lambda r:(-r["symbolic_points"],r["candidate"]))
+    return {"requested":10,"eligible":len(ranked),"shortlist":ranked[:3],"winner":ranked[0],"artistic_approval":False}
+
+def verify_hook_development(candidate,hook):
+    """Ensure the selected lead phrase survives in the full original score."""
+    rows=sorted((n for n in candidate["notes"] if n["pitch"]>=60),key=lambda n:(n["start"],-n["pitch"]))
+    lead=[]
+    for n in rows:
+        if not lead or n["start"]-lead[-1]["start"]>.08:lead.append(n)
+    expected=hook["notes"]
+    if len(lead)<len(expected) or any(a["pitch"]!=b["pitch"] or abs(a["start"]-b["start"])>.18 for a,b in zip(lead,expected)):
+        raise ValueError("Selected opening hook not preserved; retain its pitches and attack timing")
