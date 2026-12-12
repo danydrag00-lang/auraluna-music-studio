@@ -446,3 +446,25 @@ def validate_continuation(path,previous,span):
     if abs(a[-1].pitch-b[0].pitch)>7:raise ValueError("Continuation boundary: choose a nearby first melody note")
     if span-a[-1].end+b[0].start>5:raise ValueError("Continuation boundary: avoid extended melodic silence")
     if melody_similarity(melodic_identity(old),melodic_identity(new))["duplicate"]:raise ValueError("Continuation duplicates earlier passage; develop new material")
+
+def shorts_command(prompt,seconds,bpm,work,hook,feedback="",simplified=False):
+    """Compact short-form score contract, independent of long-form prompting."""
+    cmd,env=codex_command("",seconds,bpm,work)
+    schema={"type":"object","properties":{"notes":{"type":"array","items":{"type":"array","items":{"type":"integer"},"minItems":4,"maxItems":4}}},"required":["notes"],"additionalProperties":False}
+    (work/"schema.json").write_text(json.dumps(schema))
+    # Integer centiseconds save tokens and preserve expressive timing.
+    opening=[[n["pitch"],round(n["start"]*100),round(n["end"]*100),n["velocity"]] for n in hook["notes"]]
+    cmd[-1:-1]=["-c",'model_reasoning_effort="low"']
+    cmd[-1]=f"""Compose one original {seconds}s solo acoustic sleep piano short at {bpm} BPM. Return JSON notes as arrays [MIDI pitch,start centiseconds,end centiseconds,velocity]. Preserve this opening lead exactly: {json.dumps(opening,separators=(",",":"))}. Continue with two or three connected lyrical phrases, gentle stepwise melody, consonant slowly evolving harmony, sparse soft bass and natural legato decay. First melody within 0.6s. Pitch 36–72, velocity 22–48, upper melody 60–72, no connected leap above 7 semitones, no identical repeated phrases or overlapping same keys. Accompaniment softer than melody; no heavy opening chord, accents or busy runs. At most two attack groups per second, final note ends within five seconds of requested duration. No tools. Output only complete schema data. Request: {prompt[:600]}. Correction: {feedback[:400]}."""
+    if simplified:cmd[-1]+=" Use fewer notes and a simpler two-hand texture, retaining the exact selected opening and complete duration."
+    return cmd,env
+
+def decode_shorts_score(data):
+    rows=data["notes"]
+    if not isinstance(rows,list):raise ValueError("Invalid compact score")
+    out=[]
+    for row in rows:
+        if not isinstance(row,list) or len(row)!=4 or any(type(x)!=int for x in row):raise ValueError("Expected four integer note fields")
+        p,t,e,v=row
+        out.append({"pitch":p,"start":t/100,"end":e/100,"velocity":v})
+    return {"notes":out}
