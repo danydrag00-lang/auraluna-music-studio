@@ -4,6 +4,49 @@ from producer_brain import shape_sleep, evaluate
 from request import normalize, command
 
 class Regression(unittest.TestCase):
+    def test_local_nature_mixer_and_verified_install(self):
+        import hashlib,json,tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+        import local_studio as studio
+        from request import normalize,command
+        layers={"rain":-3,"ocean":0}
+        self.assertEqual(studio.validate_nature_layers(layers),layers)
+        self.assertEqual(studio.validate_nature_layers({}),{})
+        for invalid in ({"rain":7},{"ocean":float("nan")},{"thunder":0},{"rain":True},["rain"]):
+            with self.assertRaises(ValueError):studio.validate_nature_layers(invalid)
+        request=dict(engine="trained",preset="deep_sleep",bpm=60,instruments=["steinway_b"],nature="none",nature_layers=layers,seconds=300,format="m4a",aac_mode="balanced",mastering="sleep",variations=1,job="naturetest")
+        with self.assertRaises(ValueError):normalize(request)
+        result=normalize(request,allow_trained_nature=True)
+        self.assertEqual(result["nature_layers"],layers)
+        self.assertEqual(result["instruments"],["steinway_b"])
+        args=command(result,70)
+        self.assertEqual(json.loads(args[args.index("--nature-layers")+1]),layers)
+        self.assertEqual(normalize(dict(request,nature_layers={}))["nature_layers"],{})
+        with tempfile.TemporaryDirectory() as temp:
+            repo=Path(temp)/"repo"
+            root=Path(temp)/"production"
+            (repo/"catalog").mkdir(parents=True)
+            (repo/"audio").mkdir()
+            content=b"fixture recording bytes"
+            identity=hashlib.sha256(content).hexdigest()
+            row=dict(id=identity,instrument="rain",path="audio/"+identity+".wav",rights_verified=True,technical_verified=True,license="CC0-1.0",source="https://example.org/fixture")
+            (repo/"catalog"/"index.json").write_text(json.dumps([row]))
+            asset=repo/row["path"]
+            asset.write_bytes(content)
+            with patch.object(studio,"NATURE_RECORDINGS",{"rain":identity}):
+                self.assertEqual(studio.install_nature_layers({},repo,root),{})
+                self.assertEqual(studio.install_nature_layers({"rain":-3},repo,root),{"rain":identity})
+                dest=root/"nature"/"rain"/(identity+".wav")
+                self.assertEqual(dest.read_bytes(),content)
+                self.assertTrue(json.loads((root/"licenses"/(identity+".json")).read_text())["commercial_use"])
+                self.assertEqual(studio.install_nature_layers({"rain":0},repo,root),{"rain":identity})
+                dest.write_bytes(b"bad")
+                asset.write_bytes(b"bad")
+                with self.assertRaises(RuntimeError):studio.install_nature_layers({"rain":0},repo,root)
+        self.assertIn("Nature sounds",studio.HTML)
+        self.assertIn("nature_layers:natureLayers()",studio.HTML)
+
     def test_fresh_job_never_overwrites_previous_composition(self):
         import tempfile
         from pathlib import Path
