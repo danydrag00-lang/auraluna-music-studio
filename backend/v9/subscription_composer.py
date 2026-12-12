@@ -154,6 +154,77 @@ def resolve_key_releases(notes,bpm):
         previous[note.pitch]=note
     return corrected
 
+def repair_repeated_melody(notes,seconds,bpm):
+    """Bounded, deterministic harmonic variation of later repeated phrases.
+    Never modify accompaniment, timing or velocity; only accept improvements.
+    Restore the original pitches if a fully validated repair cannot be found."""
+    import time
+    from collections import Counter
+    original=[n.pitch for n in notes]
+    deadline=time.monotonic()+8
+    def upper():
+        groups=[]
+        for n in sorted((n for n in notes if n.pitch>=60),key=lambda n:(n.start,-n.pitch)):
+            if not groups or n.start-groups[-1][0].start>.08:groups.append([])
+            groups[-1].append(n)
+        return [max(g,key=lambda n:n.pitch) for g in groups]
+    def duplicates(line):
+        first={};pairs=[]
+        for i in range(len(line)-3):
+            motif=tuple(n.pitch for n in line[i:i+4])
+            if motif in first and i>=first[motif]+4:pairs.append((first[motif],i))
+            else:first.setdefault(motif,i)
+        return pairs
+    def consonant(n,p):
+        # Use only pitch classes already sounding in the accompaniment,
+        # or supported consonant thirds/fifths/sixths above its bass.
+        active=[m for m in notes if m is not n and m.pitch<60 and min(n.end,m.end)-max(n.start,m.start)>.20]
+        if not active:return False
+        bass=min(active,key=lambda m:m.pitch)
+        if (p-bass.pitch)%12 not in (0,3,4,7,8,9):return False
+        if any(abs(p-m.pitch) in (1,6,13) for m in active):return False
+        if any(m is not n and m.pitch==p and min(n.end,m.end)-max(n.start,m.start)>.001 for m in notes):return False
+        return True
+    # Infer compatible pitch vocabulary from the whole score, not random notes.
+    counts=Counter(n.pitch%12 for n in notes)
+    vocabulary=set(counts)
+    edits=[]
+    for _ in range(12):
+        line=upper()
+        repeated=duplicates(line)
+        if not repeated:
+            if not review_continuity(notes) and not musical_expression_review(notes,seconds)["concerns"]:
+                return edits
+            break
+        if time.monotonic()>deadline:break
+        targets=Counter(i for _,later in repeated for i in range(later,later+4))
+        best=None
+        for i,_coverage in targets.most_common(20):
+            n=line[i];old=n.pitch
+            for p in range(max(60,old-4),min(72,old+4)+1):
+                if time.monotonic()>deadline:break
+                if p==old or p%12 not in vocabulary or not consonant(n,p):continue
+                # Avoid changing which note is the top of a simultaneous chord.
+                if any(m is not n and abs(m.start-n.start)<=.08 and m.pitch>=p for m in notes):continue
+                neighbors=line[max(0,i-1):i]+line[i+1:i+2]
+                if any(abs(p-m.pitch)>7 for m in neighbors):continue
+                n.pitch=p
+                try:
+                    remaining=len(duplicates(upper()))
+                    if remaining>=len(repeated):continue
+                    issues=review_continuity(notes)
+                    if any(not x.startswith("Repeated same-pitch") for x in issues):continue
+                    expression=musical_expression_review(notes,seconds)
+                    if expression["concerns"]:continue
+                    cost=(remaining, sum(max(0,abs(p-m.pitch)-4) for m in neighbors),abs(p-old),-counts[p%12])
+                    if best is None or cost<best[0]:best=(cost,n,old,p)
+                finally:n.pitch=old
+        if best is None:break
+        _,n,old,p=best;n.pitch=p
+        edits.append({"seconds":round(n.start,3),"from_pitch":old,"to_pitch":p})
+    for n,p in zip(notes,original):n.pitch=p
+    return []
+
 def write_score(data,path,seconds,bpm):
     import pretty_midi as pm
     rows=data["notes"]
@@ -172,9 +243,16 @@ def write_score(data,path,seconds,bpm):
         if not groups or n.start-groups[-1]>.08:groups.append(n.start)
     if len(groups)/seconds>2:raise ValueError(f"Wind-down onset rate {len(groups)/seconds:.2f}/s exceeds reference 2/s; use fewer distinct attacks")
     concerns=review_continuity(track.notes)
+    repairs=[]
+    if concerns and all(c.startswith("Repeated same-pitch") for c in concerns):
+        repairs=repair_repeated_melody(track.notes,seconds,bpm)
+        if repairs:
+            print("LOCAL MUSICAL REPAIR: "+json.dumps(repairs),flush=True)
+            concerns=review_continuity(track.notes)
     if concerns:raise ValueError("Melody continuity: "+"; ".join(concerns))
     expression=musical_expression_review(track.notes,seconds)
     if expression["concerns"]:raise ValueError("Musical expression: "+"; ".join(expression["concerns"]))
     midi.instruments.append(track)
     tmp=path.with_suffix(".tmp.mid");midi.write(str(tmp));os.replace(tmp,path)
+    expression["local_motif_repairs"]=repairs
     path.with_suffix(".expression.json").write_text(json.dumps(expression,indent=2))
