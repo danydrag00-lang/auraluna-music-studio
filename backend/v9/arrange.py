@@ -482,30 +482,43 @@ def clean_track(x,name):
         applied=bool(np.isfinite(x).all() and delta<=.02)
         if not applied:x=original
         restoration["acoustic_enhancer"]={"status":"applied" if applied and max(abs(body_db),clarity_db,harsh_db)>=.05 else ("unchanged" if applied else "bypassed_signal_protection"),"body_fraction":body,"clarity_fraction":clarity,"harshness_fraction":harshness,"body_gain_db":body_db if applied else 0.,"clarity_gain_db":clarity_db if applied else 0.,"harshness_cut_db":harsh_db if applied else 0.,"relative_difference_energy":delta,"scope":"Adaptive low-gain acoustic EQ; no new harmonics; listening verification required"}
-    # Recover modest width already present in authentic stereo piano samples.
-    # No delayed copies, Haas effect, phase inversion or synthetic ambience.
+    # Refine authentic stereo side detail against measured correlation, not
+    # just a theoretical mid/side ratio. Preserve low bass and mono centre.
     if dry_sleep_piano and name=="steinway_b" and os.environ.get("AURALUNA_ACOUSTIC_ENHANCER","auto")=="auto":
+        from scipy.signal import sosfiltfilt
         mid=(x[:,0]+x[:,1])*.5
         side=(x[:,0]-x[:,1])*.5
         me=float(np.mean(mid*mid,dtype=np.float64))
         se=float(np.mean(side*side,dtype=np.float64))
-        ratio=se/max(me,1e-20)
-        target_ratio=(1-.29)/(1+.29)
-        width=min(1.6,max(1.,math.sqrt(target_ratio/max(ratio,1e-12)))) if .005<ratio<target_ratio else 1.
-        # Preserve centre and low-frequency stability; enhance only existing
-        # upper side information using a zero-phase filter.
-        if width>1.01:
-            from scipy.signal import sosfiltfilt
-            upper_side=sosfiltfilt(butter(2,180,fs=SR,btype="highpass",output="sos"),side)
-            addition=(width-1)*upper_side
-            candidate=x.copy()
-            candidate[:,0]+=addition
-            candidate[:,1]-=addition
-            total=float(np.mean(candidate*candidate,dtype=np.float64))
-            mono_loss=10*math.log10(max(me,1e-20)/max(total,1e-20))
-            if np.isfinite(candidate).all() and mono_loss>=-3.:x=candidate
-            else:width=1.
-        restoration["natural_stereo"]={"side_gain":width,"input_side_mid_energy_ratio":ratio,"scope":"Existing stereo side energy only; mono centre preserved; no synthetic room"}
+        def stereo_corr(z):
+            l=z[:,0];r=z[:,1]
+            lp=float(np.var(l,dtype=np.float64));rp=float(np.var(r,dtype=np.float64))
+            return float(np.clip((np.mean(l*r,dtype=np.float64)-float(np.mean(l,dtype=np.float64))*float(np.mean(r,dtype=np.float64)))/max(math.sqrt(lp*rp),1e-20),-1.,1.))
+        initial=stereo_corr(x)
+        achieved=initial
+        width=1.
+        mono_loss=10*math.log10(max(me,1e-20)/max(me+se,1e-20))
+        if initial>.35 and .005<se/max(me,1e-20)<.6:
+            upper_side=sosfiltfilt(butter(2,120,fs=SR,btype="highpass",output="sos"),side).astype(np.float32)
+            # Search bounded existing-side gains. Never synthesize side content
+            # or accept poor mono compatibility just to hit a reference number.
+            for trial in (1.2,1.4,1.6,1.8,2.0,2.2):
+                addition=(trial-1)*upper_side
+                candidate=x.copy()
+                candidate[:,0]+=addition
+                candidate[:,1]-=addition
+                total=float(np.mean(candidate*candidate,dtype=np.float64))
+                loss=10*math.log10(max(me,1e-20)/max(total,1e-20))
+                if not np.isfinite(candidate).all() or loss< -2.5:break
+                corr=stereo_corr(candidate)
+                if corr<.20:break
+                if abs(corr-.294)<abs(achieved-.294):
+                    width=trial;achieved=corr;mono_loss=loss
+                if corr<=.35:break
+            if width>1.:
+                addition=(width-1)*upper_side
+                x[:,0]+=addition;x[:,1]-=addition
+        restoration["natural_stereo"]={"side_gain":width,"correlation_before":initial,"correlation_after":achieved,"target_correlation":.294,"mono_fold_down_db":mono_loss,"scope":"Bounded existing stereo side energy; no delays or artificial ambience"}
     # Solo piano only: correct persistent speaker imbalance without narrowing
     # stereo, adding artificial width, changing timing, or boosting a dead channel.
     if dry_sleep_piano and name=="steinway_b" and os.environ.get("AURALUNA_SPEAKER_BALANCE","auto")=="auto":
@@ -521,8 +534,8 @@ def clean_track(x,name):
                 consistency=float(np.mean(np.sign(ratios)==np.sign(imbalance)))
                 # Do not correct deliberate note-by-note stereo placement.
                 # Attenuate only the louder channel, maximum 3 dB.
-                correction=min(3.,max(0.,min(abs(imbalance),abs(global_ratio))-.1)) if consistency>=.7 and imbalance*global_ratio>0 else 0.
-                channel=0 if imbalance>0 else 1
+                correction=min(1.,max(0.,abs(global_ratio)-.05)) if consistency>=.65 and imbalance*global_ratio>0 else 0.
+                channel=0 if global_ratio>0 else 1
                 before=10*math.log10(max(float(np.mean(x[:,0]**2,dtype=np.float64)),1e-20)/max(float(np.mean(x[:,1]**2,dtype=np.float64)),1e-20))
                 if correction>0:x[:,channel]*=10**(-correction/20)
                 after=10*math.log10(max(float(np.mean(x[:,0]**2,dtype=np.float64)),1e-20)/max(float(np.mean(x[:,1]**2,dtype=np.float64)),1e-20))
