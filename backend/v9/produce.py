@@ -616,7 +616,10 @@ for v in range(1,a.variations+1):
         import re
         def measure_audio(path,filters=""):
             af=(filters+"," if filters else "")+"ebur128=peak=true:framelog=verbose"
-            result=subprocess.run(["ffmpeg","-hide_banner","-nostats","-v","info","-i",str(path),"-af",af,"-f","null","-"],capture_output=True,text=True,check=True)
+            result=subprocess.run(["ffmpeg","-hide_banner","-nostats","-v","info","-i",str(path),"-af",af,"-f","null","-"],capture_output=True,text=True)
+            if result.returncode:
+                detail=" ".join(result.stderr.splitlines()[-12:])[-1800:]
+                raise RuntimeError(f"Mastering filter failed (FFmpeg {result.returncode}): {detail}")
             summary=result.stderr.rsplit("Summary:",1)[-1]
             values=[]
             for pattern in (r"I:\s*(-?\d+(?:\.\d+)?)\s*LUFS",r"Peak:\s*(-?\d+(?:\.\d+)?)\s*dBFS",r"LRA:\s*(-?\d+(?:\.\d+)?)\s*LU"):
@@ -687,7 +690,7 @@ for v in range(1,a.variations+1):
                 if not rises and -30<=out_lufs<=-24 and tp<=true_peak_limit:break
                 for e in rises[:64]:
                     t=float(e["seconds"]);cut=min(8.,max(2.,float(e["change_db"])-9.))
-                    envelopes.append(f"{cut:.3f}*max(0,min(1,(t-{t-1.5:.3f})/1.5,({t+3:.3f}-t)/2))")
+                    envelopes.append(f"{cut:.3f}*max(0,min(1,min((t-{t-1.5:.3f})/1.5,({t+3:.3f}-t)/2)))")
                 if len(envelopes)>192:break
                 local_filter=("volume='pow(10,-min(10,"+"+".join(envelopes)+")/20)':eval=frame") if envelopes else ""
                 # Mild reference-style compression; avoid progressively crushing the decay.
