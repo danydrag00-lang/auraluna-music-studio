@@ -145,7 +145,7 @@ def cached_piano(path,digest,pitch,measured,soft):
         x=x-(1-10**(-5/20))*upper
         # A stable, modest stereo image; do not amplify out-of-phase ringing.
         mid=x.mean(axis=1,keepdims=True)
-        return (mid+.55*(x-mid)).astype(np.float32)
+        return (mid+.40*(x-mid)).astype(np.float32)
     if not root:return prepare()
     try:
         folder=Path(root)
