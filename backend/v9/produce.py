@@ -20,6 +20,33 @@ def master_filter_tail(gain_db,pre_peak_db,padding_db):
             f"alimiter=limit={10**(pre_peak_db/20):.8f}:attack=5:release=180:level=false:latency=true,"
             f"aresample=48000,volume={-padding_db:.6f}dB")
 
+def opening_peak_events(peaks):
+    """Find material level outliers and excessive opening attacks in 1s windows."""
+    import statistics
+    events=[]
+    for i,peak in enumerate(peaks):
+        neighbors=[p for j,p in enumerate(peaks[max(0,i-5):i+6],start=max(0,i-5))
+                   if j!=i and p>-45.]
+        # A firm attack in the first fifteen seconds should remain well below
+        # the whole-track delivery ceiling. Later notes may develop gently.
+        ceiling=-8. if i<15 else -5.
+        if len(neighbors)>=3:
+            ceiling=min(ceiling,max(-18.,statistics.median(neighbors)+5.))
+        if peak>ceiling+.5:
+            events.append({"seconds":i,"peak_dbfs":round(peak,2),
+                           "ceiling_dbfs":round(ceiling,2),
+                           "attenuation_db":round(min(12.,peak-ceiling+.6),2)})
+    return events
+
+def opening_peak_filter(envelopes):
+    """Smooth, linked local attenuation before the encoder; never boost a note."""
+    if not envelopes:return ""
+    terms=[]
+    for t,cut in sorted(envelopes.items()):
+        # Start the correction before the detected window and release slowly.
+        terms.append(f"{cut:.3f}*max(0,min(1,min((t-{t-.3:.3f})/.3,({t+2.5:.3f}-t)/1.5)))")
+    return "volume='pow(10,-min(18,"+"+".join(terms)+")/20)':eval=frame"
+
 SR=48000
 ROOT=Path(os.environ.get("AURALUNA_ROOT","/kaggle/working/Auraluna-V9"))
 HERE=Path(__file__).resolve().parent
@@ -686,11 +713,16 @@ for v in range(1,a.variations+1):
             block=x[offset:offset+5*SR]
             rms=float(np.sqrt(np.mean(block*block,dtype=np.float64)))
             windows.append({"start_seconds":offset/SR,"rms_dbfs":round(20*math.log10(max(rms,1e-10)),2),"peak_dbfs":round(20*math.log10(max(float(np.max(np.abs(block))),1e-10)),2)})
-        # A quiet opening may legitimately contain a small transient; reject
-        # only material peaks, not merely a high ratio to near-silence.
-        passed=(peak_db<=true_peak_limit and relative<=6) if reference_master else (peak_db<=-12 or (peak_db<=-6 and relative<=6))
-        return {"status":"passed" if passed else "review_required","opening_seconds":end/SR,"opening_peak_dbfs":peak_db,"relative_to_body_peak_db":relative,"body_reference_percentile":99.9,"first_minute_level_windows":windows,"scope":"Decoded sample peak and five-second level screening; not subjective calmness"}
+        # Decoded peak-note screen only for the reference solo-piano path.
+        # Do not treat a note emerging from silence as an automatic defect.
+        peak_events=[]
+        if reference_master:
+            peaks=[20*math.log10(max(float(np.max(np.abs(x[i:i+SR]))),1e-10)) for i in range(0,len(x),SR)]
+            peak_events=opening_peak_events(peaks)
+        passed=(peak_db<=true_peak_limit and relative<=6 and not peak_events) if reference_master else (peak_db<=-12 or (peak_db<=-6 and relative<=6))
+        return {"status":"passed" if passed else "review_required","opening_seconds":end/SR,"opening_peak_dbfs":peak_db,"relative_to_body_peak_db":relative,"body_reference_percentile":99.9,"first_minute_level_windows":windows,"peak_note_events":peak_events,"scope":"Decoded peak-note and level screening; not subjective calmness"}
     opening_correction_db=0.
+    opening_peak_envelopes={}
     normalization=None
     if normalize_master:
         import re
@@ -735,6 +767,7 @@ for v in range(1,a.variations+1):
                 if opening_correction_db:
                     hold=min(5.,a.seconds*.2);tail=min(12.,a.seconds*.45)
                     filters+=f",volume='pow(10,-{opening_correction_db:.3f}*max(0,min(1,({tail:.3f}-t)/{max(.1,tail-hold):.3f}))/20)':eval=frame"
+                if opening_peak_envelopes:filters+=","+opening_peak_filter(opening_peak_envelopes)
                 run(["ffmpeg","-y","-loglevel","error","-i",str(intermediate),"-af",filters,*codec,str(temp)],folder/"export.log")
                 out_lufs,tp,out_range=measure_audio(temp)
                 opening=opening_review(temp) if calm_opening else None
@@ -747,7 +780,11 @@ for v in range(1,a.variations+1):
                             continue
                     break
                 if opening and opening["status"]!="passed" and attempt<3:
-                    opening_correction_db=min(18.,opening_correction_db+(max(2.,opening["relative_to_body_peak_db"]-5.) if reference_master else max(3.,opening["opening_peak_dbfs"]+13.)))
+                    for event in opening.get("peak_note_events",[]):
+                        t=event["seconds"]
+                        opening_peak_envelopes[t]=min(18.,opening_peak_envelopes.get(t,0.)+event["attenuation_db"])
+                    if not reference_master or opening["relative_to_body_peak_db"]>6 or opening["opening_peak_dbfs"]>true_peak_limit:
+                        opening_correction_db=min(18.,opening_correction_db+(max(2.,opening["relative_to_body_peak_db"]-5.) if reference_master else max(3.,opening["opening_peak_dbfs"]+13.)))
                 if attempt==3:break
                 if tp>true_peak_limit:
                     codec_padding_db=encoded_peak_padding(codec_padding_db,tp,true_peak_limit)
@@ -794,6 +831,7 @@ for v in range(1,a.variations+1):
                 adjusted_lufs,adjusted_peak,_=measure_audio(intermediate,base)
                 gain=min(24. if reference_master else 12.,target_lufs-adjusted_lufs,pre_peak-adjusted_peak+6.)
                 filters=(base+"," if base else "")+master_filter_tail(gain,pre_peak,codec_padding_db)
+                if opening_peak_envelopes:filters+=","+opening_peak_filter(opening_peak_envelopes)
                 run(["ffmpeg","-y","-loglevel","error","-i",str(intermediate),"-af",filters,*codec,str(temp)],folder/"export.log")
                 out_lufs,tp,out_range=measure_audio(temp)
                 # Re-encode with gain feedback; retain the same local envelope.
@@ -809,6 +847,7 @@ for v in range(1,a.variations+1):
                     if abs(next_gain-gain)<.1 and codec_padding_db==old_padding:break
                     gain=next_gain
                     filters=(base+"," if base else "")+master_filter_tail(gain,pre_peak,codec_padding_db)
+                    if opening_peak_envelopes:filters+=","+opening_peak_filter(opening_peak_envelopes)
                     run(["ffmpeg","-y","-loglevel","error","-i",str(intermediate),"-af",filters,*codec,str(temp)],folder/"export.log")
                     out_lufs,tp,out_range=measure_audio(temp)
                 after=review_sleep_master(temp,SR)
@@ -980,6 +1019,7 @@ for v in range(1,a.variations+1):
         levels=np.sqrt(np.mean(blocks**2,axis=(1,2)))
         hits=np.flatnonzero(levels>max(float(levels.max())*.04,10**(-55/20))) if len(levels) else []
         onset=float(hits[0])*.1 if len(hits) else None
+        quality["opening_audio_review"]["peak_note_corrections_db"]=opening_peak_envelopes
         quality["opening_audio_review"]["decoded_activity_onset_seconds"]=onset
         quality["opening_audio_review"]["first_minute_diagnostics"]={"seconds":len(decoded)/SR,"peak_dbfs":20*math.log10(max(float(np.max(np.abs(decoded))),1e-12)),"rms_dbfs":20*math.log10(max(float(np.sqrt(np.mean(decoded**2,dtype=np.float64))),1e-12)),"scope":"Decoded opening peak and RMS, not listening approval"}
         if onset is None or onset>2.0:failures.append("delayed decoded piano opening")
