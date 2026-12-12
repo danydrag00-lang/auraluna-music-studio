@@ -4,6 +4,37 @@ from producer_brain import shape_sleep, evaluate
 from request import normalize, command
 
 class Regression(unittest.TestCase):
+    def test_calm_opening_peak_note_repair(self):
+        import ast,math
+        from pathlib import Path
+        from subscription_composer import shape_opening_touch
+        notes=[NS(pitch=64,start=.4,end=2.,velocity=28),
+               NS(pitch=67,start=2.,end=4.,velocity=55),
+               NS(pitch=71,start=4.,end=6.,velocity=55),
+               NS(pitch=42,start=2.,end=5.,velocity=55)]
+        shape_opening_touch(notes,300)
+        self.assertEqual(notes[0].velocity,28)
+        self.assertLessEqual(notes[1].velocity,33)
+        self.assertLessEqual(notes[2].velocity,32)
+        self.assertLessEqual(notes[3].velocity,30)
+        source=Path(__file__).with_name("produce.py")
+        tree=ast.parse(source.read_text())
+        names={"opening_peak_events","opening_peak_filter"}
+        definitions=[node for node in tree.body if isinstance(node,ast.FunctionDef) and node.name in names]
+        self.assertEqual(len(definitions),2)
+        scope={"math":math}
+        exec(compile(ast.Module(body=definitions,type_ignores=[]),str(source),"exec"),scope)
+        detect=scope["opening_peak_events"]
+        self.assertEqual(detect([-21.]*60),[])
+        levels=[-21.]*60
+        levels[8]=-5.
+        levels[38]=-9.
+        self.assertEqual([e["seconds"] for e in detect(levels)],[8,38])
+        self.assertGreater(detect(levels)[0]["attenuation_db"],5.)
+        self.assertEqual(detect([-80.,-80.,-21.,-80.]),[])
+        self.assertEqual(scope["opening_peak_filter"]({}),"")
+        self.assertIn("eval=frame",scope["opening_peak_filter"]({8:4.}))
+
     def test_gentle_opening_touch_and_pacing(self):
         from subscription_composer import shape_opening_touch,opening_score_review
         notes=[NS(pitch=64,start=.4,end=3.,velocity=48),
