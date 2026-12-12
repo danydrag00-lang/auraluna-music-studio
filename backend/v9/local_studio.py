@@ -32,6 +32,56 @@ def setup():
 ENV=None
 def job_folder():
     return ROOT/"jobs"/STATE["job"]/"variation_1"
+
+def elapsed_state(state):
+    if "started" not in state:return 0.
+    return max(0.,state.get("elapsedBase",0.)+state.get("finished",time.monotonic())-state["started"])
+
+def persist_active():
+    """Persist the last recoverable job locally, not its auth token."""
+    if not STATE.get("job"):return
+    keys=("state","job","seconds","profile","request","prompt","resumable","resume","error","phase")
+    record={k:STATE[k] for k in keys if k in STATE}
+    record["elapsed"]=round(elapsed_state(STATE),1)
+    path=ROOT/"active_job.json"
+    temp=path.with_suffix(".tmp")
+    fd=os.open(temp,os.O_WRONLY|os.O_CREAT|os.O_TRUNC,0o600)
+    with os.fdopen(fd,"w") as f:
+        json.dump(record,f,allow_nan=False);f.flush();os.fsync(f.fileno())
+    os.replace(temp,path)
+
+def restore_active():
+    path=ROOT/"active_job.json"
+    try:
+        saved=json.loads(path.read_text())
+        if not re.fullmatch(r"[A-Za-z0-9]{1,48}",saved["job"]) or saved["request"]["job"]!=saved["job"]:raise ValueError("Invalid saved job")
+        normalize(saved["request"])
+        if saved.get("state") not in ("RUNNING","STOPPING","FAILED","CANCELLED","COMPLETE"):raise ValueError("Invalid saved state")
+        if saved["state"] in ("RUNNING","STOPPING"):
+            saved.update(state="CANCELLED",phase="interrupted",error="Local studio restarted; resume the last accepted checkpoint")
+        if saved["state"]=="COMPLETE" and not library_entry(saved["job"]):
+            saved.update(state="FAILED",phase="failed",error="Saved delivery verification unavailable")
+        now=time.monotonic()
+        elapsed=max(0.,float(saved.pop("elapsed",0.)))
+        saved.update(started=now,finished=now,elapsedBase=elapsed)
+        STATE.clear();STATE.update(saved)
+    except FileNotFoundError:pass
+    except (OSError,ValueError,TypeError,KeyError) as exc:
+        print("Saved job recovery unavailable:",exc,flush=True)
+
+def wait_child(proc):
+    """Bound cancellation for both composer and renderer process groups."""
+    deadline=None
+    while proc.poll() is None:
+        with LOCK:stopping=STATE["state"]=="STOPPING"
+        if stopping:
+            import signal
+            if deadline is None:deadline=time.monotonic()+5
+            if time.monotonic()>=deadline:
+                try:os.killpg(proc.pid,signal.SIGKILL)
+                except ProcessLookupError:pass
+        time.sleep(.25)
+    return proc.returncode
 def library_entry(job):
     if not re.fullmatch(r"[A-Za-z0-9]{1,48}",job):return None
     folder=ROOT/"jobs"/job/"variation_1"
@@ -110,6 +160,7 @@ def production_progress(log):
                 if "Composing continuation" in line:phase="composing"
                 if "Correcting continuation" in line:phase="correcting composition"
                 if "Continuous acoustic rendering:" in line:phase="continuous acoustic rendering"
+                if "Quality verification:" in line:phase="quality verification"
                 m=re.search(r"Master score: continuation (\d+)/(\d+) saved",line)
                 if m:score=tuple(map(int,m.groups()))
                 m=re.search(r"Variation 1: section (\d+)/(\d+) saved",line)
@@ -117,7 +168,7 @@ def production_progress(log):
     except OSError:pass
     if render:
         done,total=render
-        return dict(phase="mastering" if done>=total else "rendering",completedSections=done,totalSections=total,progress=min(95,60+35*done/max(1,total)))
+        return dict(phase="quality verification" if phase=="quality verification" else ("mastering" if done>=total else "rendering"),completedSections=done,totalSections=total,progress=min(95,60+35*done/max(1,total)),subscriptionAuthenticated=authenticated)
     if score:
         done,total=score
         return dict(phase=(phase if phase else ("preparing audio" if done>=total else "composing")),completedSections=done,totalSections=total,progress=min(60,60*done/max(1,total)),subscriptionAuthenticated=authenticated)
@@ -140,17 +191,7 @@ def run_job(r,prompt="",profile=None,resume=0):
                         "--folder",str(target.parent),"--seconds",str(r["seconds"]),
                         "--bpm",str(r["bpm"]),"--prompt",prompt],
                         env=ENV,stdout=f,stderr=subprocess.STDOUT,start_new_session=True)
-                stop_deadline=None
-                while PROCESS.poll() is None:
-                    with LOCK:stopping=STATE["state"]=="STOPPING"
-                    if stopping:
-                        import signal
-                        if stop_deadline is None:stop_deadline=time.monotonic()+5
-                        if time.monotonic()>=stop_deadline:
-                            try:os.killpg(PROCESS.pid,signal.SIGKILL)
-                            except ProcessLookupError:pass
-                    time.sleep(.25)
-                code=PROCESS.returncode
+                code=wait_child(PROCESS)
                 with LOCK:
                     PROCESS=None
                     if STATE["state"]=="STOPPING":
@@ -241,7 +282,7 @@ def run_job(r,prompt="",profile=None,resume=0):
                     STATE["state"]="CANCELLED";return
                 STATE.update(phase="rendering",progress=45 if r.get("subscription_composer") else 0)
                 PROCESS=subprocess.Popen(command(r,70),env=dict(ENV,AURALUNA_RESUME_ATTEMPT=str(resume),AURALUNA_CHATGPT_SCORE="1" if r.get("chatgpt_score") else "0",AURALUNA_CONTINUOUS_SUBSCRIPTION="1" if r.get("continuous_subscription") else "0",AURALUNA_SLEEP_TOUCH=(profile or {}).get("touch","gentle"),AURALUNA_SLEEP_DENOISE=(profile or {}).get("denoise","off"),AURALUNA_SLEEP_REVERB=(profile or {}).get("reverb","off")),stdout=f,stderr=subprocess.STDOUT,start_new_session=True)
-            code=PROCESS.wait()
+            code=wait_child(PROCESS)
         with LOCK:
             if STATE["state"]=="STOPPING":STATE["state"]="CANCELLED"
             elif code:STATE.update(state="FAILED",phase="failed",error=failure_reason(r["job"],code))
@@ -250,7 +291,7 @@ def run_job(r,prompt="",profile=None,resume=0):
                 report=json.loads((folder/"completed.json").read_text())
                 if report["quality"]["release_verification"]["status"]!="verified" or not (folder/"music.m4a").is_file():raise RuntimeError("Release verification failed")
                 try:
-                    (folder/"local_metadata.json").write_text(json.dumps(dict(prompt=prompt,profile=profile,elapsed=round(time.monotonic()-STATE["started"],1))))
+                    (folder/"local_metadata.json").write_text(json.dumps(dict(prompt=prompt,profile=profile,elapsed=round(elapsed_state(STATE),1))))
                 except (OSError,ValueError,TypeError) as exc:print("Library metadata warning:",exc,flush=True)
                 STATE.update(state="COMPLETE",phase="complete",progress=100,artisticApproval=False)
     except Exception as e:
@@ -261,6 +302,8 @@ def run_job(r,prompt="",profile=None,resume=0):
         with LOCK:
             PROCESS=None
             STATE["finished"]=time.monotonic()
+            try:persist_active()
+            except (OSError,ValueError,TypeError) as exc:print("Job checkpoint metadata error:",exc,flush=True)
 HTML="""<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>Auraluna Local Studio</title><style>
 body{background:#101014;color:#eee;font:16px system-ui;max-width:720px;margin:60px auto;padding:20px}textarea,select,button{font:inherit;border:1px solid #555;border-radius:9px;padding:12px;color:#eee;background:#202025}textarea{width:95%;min-height:100px}button{background:#a51e40;cursor:pointer;margin:12px 8px 12px 0}button:disabled{opacity:.45}pre{white-space:pre-wrap;color:#aaa;font-size:12px;max-height:220px;overflow:auto}a{color:#ff8eab}audio{width:100%}
 </style><h1>Auraluna Music Studio</h1><p>Local studio · Reference wind-down piano · no paid API</p><p>Experimental solo Steinway deep sleep. Prompts must describe quiet piano sleep music; other instruments and ambience are not supported in this release.</p><textarea id=p>Soft acoustic wind-down piano at 60 BPM, sparse legato notes, warm middle register, no repeating melodic hooks or metallic ringing</textarea><p><label>Duration <select id=d><option value=30>30-second test</option><option value=60>1 minute</option><option value=300>5 minutes</option><option value=900>15 minutes</option><option value=1800>30 minutes (experimental)</option><option value=3600>60 minutes (experimental)</option></select></label></p><p><label>Piano touch <select id=touch><option value=auto>Automatic from prompt</option><option value=gentle>Soft acoustic piano</option><option value=expressive>Natural expressive piano</option></select></label></p><p><label>Noise reduction <select id=nr><option value=off>Off (natural piano)</option><option value=gentle>Gentle</option></select></label></p><p><label>Reverb <select id=rv><option value=off>Natural dry piano</option><option value=soft>Soft room</option><option value=warm>Warm room</option></select></label></p><h2>Composer</h2><p><label>Composition source <select id=source><option value=neural>Existing trained composer</option><option value=subscription>ChatGPT Plus — automatic (Codex)</option><option value=chatgpt>Import existing MIDI</option></select></label></p><section id=subscription hidden><p>Automatic composition and local rendering. Initial Codex CLI installation and ChatGPT sign-in required. Continuous subscription composer supports 30-second, 1-minute and 5–60-minute experimental productions, pending local validation. Uses natural dry piano only. No paid API fallback.</p><p>Subscription-only preference saved: no paid API fallback. Keep paid credit balance at zero and automatic credit reload disabled in your ChatGPT account. Billing settings are not independently verified by Auraluna.</p></section><section id=chatgpt hidden><p>Compose in your existing ChatGPT conversation, then upload its original MIDI score. No API key or additional OpenAI charges. This is a manual transfer, not a connection to your subscription.</p><button id=brief type=button>Copy ChatGPT composition request</button><p><input id=score type=file accept=".mid,.midi,audio/midi"></p><p id=score-status></p></section><button id=g>Generate Music</button><button id=c>Stop</button><button id=resume disabled>Resume saved production</button><p id=s>Ready</p><p id=profile></p><p id=timing aria-live="polite">Elapsed: —</p><progress id=progress max=100 value=0 style="width:100%"></progress><div id=o></div><pre id=l></pre><hr><h2>My Music Library</h2><button id=refresh>Refresh library</button><p id=library-status>Loading saved music…</p><div id=library></div><script>
@@ -299,13 +342,17 @@ class Handler(BaseHTTPRequestHandler):
         if not self.authorized():return self.send_json({"error":"Unauthorized"},403)
         if path=="/library":return self.send_json({"items":library()})
         if path=="/status":
-            with LOCK: result={k:v for k,v in STATE.items() if k not in ("request","prompt")}
+            with LOCK:
+                if STATE.get("state") in ("RUNNING","STOPPING"):
+                    try:persist_active()
+                    except (OSError,ValueError,TypeError):pass
+                result={k:v for k,v in STATE.items() if k not in ("request","prompt")}
             if result.get("job"):
                 log=ROOT/"logs"/(result["job"]+".log")
                 if log.exists():
                     with log.open("rb") as f:f.seek(max(0,log.stat().st_size-6000));result["log"]=f.read().decode(errors="replace")
             if "started" in result:
-                result["elapsed"]=round(max(0,result.get("finished",time.monotonic())-result["started"]),1)
+                result["elapsed"]=round(elapsed_state(result),1)
                 progress=production_progress(log)
                 if result.get("state")=="RUNNING" and progress.get("phase")!="initialising":result.update(progress)
                 elif "phase" not in result:result.update(progress)
@@ -339,8 +386,10 @@ class Handler(BaseHTTPRequestHandler):
                     saved=STATE.get("request")
                     if not saved:return self.send_json({"error":"No resumable request"},409)
                     profile=STATE["profile"];prompt=STATE["prompt"];resume=STATE.get("resume",0)+1
+                    previous_elapsed=elapsed_state(STATE)
                     STATE.pop("finished",None);STATE.pop("error",None)
-                    STATE.update(state="RUNNING",started=time.monotonic(),resume=resume)
+                    STATE.update(state="RUNNING",started=time.monotonic(),elapsedBase=previous_elapsed,resume=resume)
+                    persist_active()
                     threading.Thread(target=run_job,args=(saved,prompt,profile,resume),daemon=True).start()
                     return self.send_json({"state":"RUNNING"},202)
                 if self.path!="/generate":return self.send_json({"error":"Not found"},404)
@@ -380,11 +429,13 @@ class Handler(BaseHTTPRequestHandler):
                     r["chatgpt_score"]=True
                     profile["brief"]="Imported ChatGPT MIDI; original note performance preserved; local acoustic rendering"
                 STATE.clear();STATE.update(state="RUNNING",job=r["job"],started=time.monotonic(),seconds=r["seconds"],profile=profile,request=r,prompt=prompt,resumable=True,resume=0)
+                persist_active()
                 threading.Thread(target=run_job,args=(r,prompt,profile),daemon=True).start()
                 return self.send_json(dict(STATE),202)
         except Exception as e:self.send_json({"error":str(e)},400)
 if __name__=="__main__":
     ENV=setup()
+    restore_active()
     server=ThreadingHTTPServer(("127.0.0.1",PORT),Handler)
     print(ORIGIN,flush=True)
     if "--no-browser" not in sys.argv:webbrowser.open(ORIGIN)
