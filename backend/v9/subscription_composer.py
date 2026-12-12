@@ -338,3 +338,50 @@ def write_score(data,path,seconds,bpm,history=None):
     expression["local_motif_repairs"]=repairs
     expression["local_melody_repairs"]=repairs
     path.with_suffix(".expression.json").write_text(json.dumps(expression,indent=2))
+
+
+def continuation_context(paths,offset,total):
+    """Provide the established theme and exact preceding musical context."""
+    import pretty_midi as pm
+    from collections import Counter
+    if not paths:return f"Full work duration {total}s. Establish the tonal centre and theme; this is the opening of a longer work, not a complete standalone song."
+    first=pm.PrettyMIDI(str(paths[0]))
+    last=pm.PrettyMIDI(str(paths[-1]))
+    notes=[n for t in last.instruments for n in t.notes]
+    end=max(n.end for n in notes)
+    opening=melodic_identity([n for t in first.instruments for n in t.notes])["opening"]
+    palette=Counter(n.pitch%12 for t in first.instruments for n in t.notes)
+    tail=[{"pitch":n.pitch,"start_relative_to_boundary":round(n.start-(offset-(len(paths)-1)*300),3),"end_relative_to_boundary":round(n.end-(offset-(len(paths)-1)*300),3),"velocity":n.velocity} for n in notes if n.end>=end-24]
+    return ("CONTINUATION overrides standalone opening and ending instructions. This is the next passage of ONE "+str(total)+" second work, at absolute time "+str(offset)+" seconds. Output local times starting at zero. Do not restart the introduction or cadence at this boundary. Continue the last sounding harmony and melody naturally, including a gentle nearby first upper pitch. Maintain the established tonal palette and develop the original theme with new interval and duration patterns, not an identical repeat. Only resolve the whole piece at its actual end. Original opening pitches: "+str(opening)+"; tonal pitch-class counts: "+str(dict(palette))+"; exact preceding tail notes relative to boundary: "+json.dumps(tail,separators=(",",":")))
+
+def assemble_continuous_score(paths,target,total,bpm):
+    """One MIDI timeline; no concatenated audio, repeated clips or intermediate fades."""
+    import pretty_midi as pm
+    midi=pm.PrettyMIDI(initial_tempo=bpm,resolution=480)
+    track=pm.Instrument(0)
+    offset=0
+    for path in paths:
+        part=pm.PrettyMIDI(str(path))
+        notes=[n for t in part.instruments if not t.is_drum for n in t.notes]
+        if not notes:raise ValueError("Empty continuation")
+        span=min(300,total-offset)
+        for n in notes:
+            if n.start<span and n.end<=span+.005:
+                track.notes.append(pm.Note(n.velocity,n.pitch,n.start+offset,min(total,n.end+offset)))
+        offset+=span
+    if offset!=total or not track.notes or max(n.end for n in track.notes)<total-5:raise ValueError("Incomplete long-form master")
+    resolve_key_releases(track.notes,bpm)
+    midi.instruments.append(track)
+    tmp=target.with_suffix(".tmp.mid")
+    midi.write(str(tmp));os.replace(tmp,target)
+
+def validate_continuation(path,previous,span):
+    import pretty_midi as pm
+    new=[n for t in pm.PrettyMIDI(str(path)).instruments for n in t.notes]
+    old=[n for t in pm.PrettyMIDI(str(previous)).instruments for n in t.notes]
+    a=sorted((n for n in old if n.pitch>=60),key=lambda n:n.start)
+    b=sorted((n for n in new if n.pitch>=60),key=lambda n:n.start)
+    if not a or not b:raise ValueError("Continuation lacks melody")
+    if abs(a[-1].pitch-b[0].pitch)>7:raise ValueError("Continuation boundary: choose a nearby first melody note")
+    if span-a[-1].end+b[0].start>5:raise ValueError("Continuation boundary: avoid extended melodic silence")
+    if melody_similarity(melodic_identity(old),melodic_identity(new))["duplicate"]:raise ValueError("Continuation duplicates earlier passage; develop new material")
