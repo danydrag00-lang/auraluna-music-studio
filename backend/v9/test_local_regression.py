@@ -4,6 +4,26 @@ from producer_brain import shape_sleep, evaluate
 from request import normalize, command
 
 class Regression(unittest.TestCase):
+    def test_subscription_motif_policy(self):
+        from subscription_composer import mechanical_motif_repeats
+        def line(pitches,spacing=1.0):
+            return [NS(pitch=p,start=i*spacing,end=i*spacing+.8,velocity=40) for i,p in enumerate(pitches)]
+        theme=[69,66,64,62]
+        # Two natural returns of a short motif are not a mechanical loop.
+        self.assertEqual(mechanical_motif_repeats(line(theme+[65,67,70,68,63]+theme)),[])
+        # Three nearby nonoverlapping repetitions remain invalid.
+        self.assertTrue(mechanical_motif_repeats(line(theme+[65,67]+theme+[68,70]+theme)))
+        long=[60,62,65,67,64,61,63,66]
+        self.assertTrue(mechanical_motif_repeats(line(long+[68,70]+long)))
+        # A distant theme return should not force pitch surgery.
+        self.assertEqual(mechanical_motif_repeats(line(long+long,spacing=7)),[])
+        # Changed attack spacing can make a longer return musically distinct.
+        varied=line(long+[68,70]+long)
+        for i,n in enumerate(varied[10:]):
+            n.start=10+i*1.6
+            n.end=n.start+.8
+        self.assertEqual(mechanical_motif_repeats(varied),[])
+
     def test_piano_note_awareness(self):
         from producer_brain import piano_note_review
         def notes(pitches):
