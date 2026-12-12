@@ -47,6 +47,26 @@ def read(path,digest):
     if np.max(np.abs(x))<1e-5:raise RuntimeError("Silent expansion audio")
     return x
 
+def decay_flutter_db(x):
+    """Heuristic: periodic amplitude variations in the recorded decay, not vibrato proof."""
+    hop=SR//50
+    start=int(.30*SR)
+    stop=min(len(x),int(3.0*SR))
+    blocks=x[start:stop]
+    count=len(blocks)//hop
+    if count<40:return None
+    power=np.mean(blocks[:count*hop].reshape(count,hop,2)**2,axis=(1,2),dtype=np.float64)
+    active=power>max(float(power.max())*1e-3,1e-12)
+    if np.count_nonzero(active)<40:return None
+    # Fit away the ordinary exponential decay before examining fluctuations.
+    from scipy.signal import butter,sosfiltfilt
+    levels=10*np.log10(np.maximum(power,1e-12))
+    trend=np.polyval(np.polyfit(np.flatnonzero(active),levels[active],1),np.arange(count))
+    residual=levels-trend
+    residual[~active]=0.
+    ripple=sosfiltfilt(butter(2,[2,12],fs=50,btype="bandpass",output="sos"),residual)
+    return float(np.sqrt(np.mean(ripple[active]**2)))
+
 @lru_cache(maxsize=128)
 def sample_diagnostics(path,digest):
     """Objective recording diagnostics, not a claim of noise-free audio."""
@@ -55,7 +75,7 @@ def sample_diagnostics(path,digest):
     result={"peak_dbfs":20*math.log10(max(peak,1e-12)),
             "near_full_scale_fraction":float(np.mean(np.abs(x)>=.999)),
             "dc_offset":float(np.max(np.abs(np.mean(x,axis=0)))),
-            "terminal_noise_candidate":False}
+            "terminal_noise_candidate":False,"decay_flutter_db":decay_flutter_db(x)}
     if len(x)>=SR:
         tail=x[-SR//4:]
         levels=np.array([np.sqrt(np.mean(b.astype(np.float64)**2)) for b in np.array_split(tail,5)])
@@ -123,15 +143,15 @@ def cached_piano(path,digest,pitch,measured,soft):
         x=sosfilt(_RUMBLE_FILTER,x,axis=0)
         upper=sosfilt(_SOFT_FILTER,x,axis=0)
         x=x-(1-10**(-5/20))*upper
-        # Narrow stereo gently, without modulation or artificial doubling.
+        # A stable, modest stereo image; do not amplify out-of-phase ringing.
         mid=x.mean(axis=1,keepdims=True)
-        return (mid+.45*(x-mid)).astype(np.float32)
+        return (mid+.55*(x-mid)).astype(np.float32)
     if not root:return prepare()
     try:
         folder=Path(root)
         folder.mkdir(mode=0o700,parents=True,exist_ok=True)
         stat=Path(path).stat()
-        key=hashlib.sha256(json.dumps(["acoustic-cache-v3-warm",digest,stat.st_size,stat.st_mtime_ns,pitch,measured,soft,SR,np.__version__]).encode()).hexdigest()
+        key=hashlib.sha256(json.dumps(["acoustic-cache-v4-stable",digest,stat.st_size,stat.st_mtime_ns,pitch,measured,soft,SR,np.__version__]).encode()).hexdigest()
         dest=folder/(key+".npy")
         if dest.is_file():
             try:
@@ -225,7 +245,10 @@ def render(root,bank,notes,frames,rng,pedal_controls=None,solo_sleep=False):
     if solo_sleep and bank=="steinway_b" and pedal_controls is None:
         # Do not truncate a chord at the next simultaneous attack.
         harmonic_ends=piano_pedal_releases(ordered)
-        pedal_ends=[min(frames/SR,harmonic_ends[i],n.end+((.55 if n.pitch<60 else .45) if gentle else (.65 if n.pitch<60 else .45))) for i,n in enumerate(ordered)]
+        pedal_ends=[min(frames/SR,harmonic_ends[i],n.end+((.28 if n.pitch<60 else .36) if gentle else (.65 if n.pitch<60 else .45))) for i,n in enumerate(ordered)]
+    elif gentle and pedal_controls is not None:
+        # Retain the performed note lengths; avoid long pedal wash in sleep mode.
+        pedal_ends=[min(end,n.end+(.28 if n.pitch<60 else .36)) for n,end in zip(ordered,pedal_ends)]
     next_same={};reattacks={}
     if bank=="steinway_b":
         for i in range(len(ordered)-1,-1,-1):
@@ -242,7 +265,14 @@ def render(root,bank,notes,frames,rng,pedal_controls=None,solo_sleep=False):
             pool=[r for r in eligible if abs(r["midi"]-n.pitch)==nearest]
             def rank(r):
                 d=sample_diagnostics(str(bank_directory(root,bank)/r["path"]),r["id"])
-                return (d["near_full_scale_fraction"]>.0001 or d["dc_offset"]>.01, d["terminal_noise_candidate"],abs(dynamic(r)-n.velocity),abs(r["measured_midi"]-n.pitch),r["id"]==previous_by_pitch.get(n.pitch),r["id"])
+                flutter=d.get("decay_flutter_db")
+                # Prefer stable tails within comparable dynamic layers, not a
+                # loud sample merely because its decay is steadier.
+                velocity_error=abs(dynamic(r)-n.velocity)
+                return (d["near_full_scale_fraction"]>.0001 or d["dc_offset"]>.01, d["terminal_noise_candidate"],
+                        velocity_error//12 if gentle else velocity_error,
+                        (flutter if flutter is not None else 1.0) if gentle else 0.,
+                        velocity_error,abs(r["measured_midi"]-n.pitch),r["id"]==previous_by_pitch.get(n.pitch),r["id"])
             r=min(pool,key=rank)
             previous_by_pitch[n.pitch]=r["id"]
             if rank(r)[0]:raise RuntimeError("No clean nearest-pitch piano sample")
@@ -260,7 +290,7 @@ def render(root,bank,notes,frames,rng,pedal_controls=None,solo_sleep=False):
             x=soft_piano_pitch(path,r["id"],n.pitch,r["measured_midi"]) if gentle else (dry_piano_pitch(path,r["id"],n.pitch,r["measured_midi"]) if solo_sleep else piano_pitch(path,r["id"],n.pitch,r["measured_midi"]))
             # Preserve the recorded decay, with a register-dependent release.
             # Shorten same-key tails at a reattack rather than stacking voices.
-            release=.35 if pedal_controls is not None else (((.50 if n.pitch<60 else .42) if gentle else (.75 if n.pitch<60 else .55)) if solo_sleep else (1.45 if n.pitch<60 else 1.15))
+            release=.35 if pedal_controls is not None else (((.26 if n.pitch<60 else .34) if gentle else (.75 if n.pitch<60 else .55)) if solo_sleep else (1.45 if n.pitch<60 else 1.15))
             end=min(frames,start+len(x),round(pedal_ends[i]*SR))
             if i in reattacks:end=min(end,round((reattacks[i]+(0. if solo_sleep else .06))*SR))
             length=end-start
