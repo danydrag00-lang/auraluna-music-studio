@@ -548,6 +548,47 @@ for v in range(1,a.variations+1):
                     band["gain"]=new
                     band["max_applied_cut_db"]=max(band["max_applied_cut_db"],new)
             return y
+    # Progressive quality control on the continuous mixed time axis, including
+    # crossfades and cached sections. Buffer one second irrespective of write size.
+    progressive_enabled=a.engine=="trained" and a.preset=="deep_sleep" and a.mastering=="sleep"
+    progressive_pending=np.empty((0,2),dtype=np.float32)
+    progressive_previous=None
+    progressive_gain_db=0.
+    progressive_frames=0
+    progressive_report={"enabled":progressive_enabled,"checked_blocks":0,"repairs":[],"scope":"Pre-encode continuous PCM dynamics; final decoded checks still required"}
+    def progressive_blocks(x,finish=False):
+        global progressive_pending,progressive_previous,progressive_gain_db,progressive_frames
+        if not progressive_enabled:
+            if len(x):yield x
+            return
+        data=np.concatenate((progressive_pending,x),axis=0)
+        offset=0
+        while len(data)-offset>=SR or (finish and offset<len(data)):
+            block=data[offset:offset+SR].copy()
+            offset+=len(block)
+            t=progressive_frames/SR
+            level=10*math.log10(max(float(np.mean(block*block,dtype=np.float64)),1e-24))
+            old=progressive_gain_db
+            target=max(0.,old-2.)
+            # Compare with the previously corrected block. Absolute pre-master
+            # silence is not equivalent to decoded silence after normalization.
+            if progressive_previous is not None and min(level,progressive_previous)>-65 and 3<=t<a.seconds-3:
+                target=max(target,level-progressive_previous-9.)
+            target=min(18.,target)
+            if target>old+.1:
+                progressive_report["repairs"].append({"seconds":round(t,3),"source_rms_dbfs":round(level,2),"attenuation_db":round(target,2)})
+                print(f"Progressive audio repair at {t:.1f}s: {target:.1f} dB local attenuation",flush=True)
+            # Fast but continuous attack, gradual release; shared stereo gain.
+            ramp=min(len(block),max(1,int(SR*(.025 if target>old else .9))))
+            gains=np.full(len(block),target,dtype=np.float32)
+            gains[:ramp]=np.linspace(old,target,ramp,dtype=np.float32)
+            block*=10**(-gains[:,None]/20)
+            progressive_previous=10*math.log10(max(float(np.mean(block*block,dtype=np.float64)),1e-24))
+            progressive_gain_db=target
+            progressive_frames+=len(block)
+            progressive_report["checked_blocks"]+=1
+            yield block
+        progressive_pending=data[offset:].copy()
     with ExitStack() as handles, encoder() as writer:
         nature_writers={
             name:handles.enter_context(sf.SoundFile(folder/f"stem_nature_{name}.flac","w",samplerate=SR,channels=2,subtype="PCM_24"))
@@ -582,9 +623,11 @@ for v in range(1,a.variations+1):
             # Smooth peak limiting instead of hard clipping.
             mag=np.abs(x); knee=.8*limit
             x=np.sign(x)*np.where(mag>knee,knee+(limit-knee)*np.tanh((mag-knee)/(limit-knee)),mag)
-            stats["sum_squares"]+=float(np.sum(x*x,dtype=np.float64));stats["samples"]+=x.size
-            stats["peak"]=max(stats["peak"],float(np.max(np.abs(x))))
-            writer.write(x);pos+=len(x)
+            for checked in progressive_blocks(x):
+                stats["sum_squares"]+=float(np.sum(checked*checked,dtype=np.float64));stats["samples"]+=checked.size
+                stats["peak"]=max(stats["peak"],float(np.max(np.abs(checked))))
+                writer.write(checked)
+            pos+=len(x)
         if mood:
             pending=None
             w=np.linspace(0,1,overlap,dtype=np.float32)[:,None]
@@ -597,6 +640,11 @@ for v in range(1,a.variations+1):
                 else:write(x)
         else:
             while pos<total:write(np.zeros((min(10*SR,total-pos),2),np.float32))
+        for checked in progressive_blocks(np.empty((0,2),dtype=np.float32),finish=True):
+            stats["sum_squares"]+=float(np.sum(checked*checked,dtype=np.float64));stats["samples"]+=checked.size
+            stats["peak"]=max(stats["peak"],float(np.max(np.abs(checked))))
+            writer.write(checked)
+    if progressive_enabled and progressive_frames!=total:raise RuntimeError("Progressive audio frame count mismatch")
     if editable and any(not valid(folder/f"stem_nature_{name}.flac",total) for name in layers):
         raise RuntimeError("Incomplete nature track")
     if pos!=total:raise RuntimeError(f"Wrong frame count {pos} != {total}")
@@ -867,6 +915,7 @@ for v in range(1,a.variations+1):
         if eq_report["output_band_energy"]["estimated_fraction"]>.65:
             quality["warnings"].append("Persistent low-mid tonal concentration: audition individual instruments; not proof of noise.")
         eq_report["bands"]=[{k:b[k] for k in ("name","hz","max_cut_db","max_applied_cut_db")} for b in eq_bands]
+    quality["progressive_audio_review"]=progressive_report
     quality["equalisation"]=eq_report
     quality["mastering"]={"profile":a.mastering,"gain_db":master_gain,"sample_ceiling_dbfs":peak_ceiling,"fade_in_seconds":fade_in,"fade_out_seconds":fade_out,"scope":"Gain, soft sample peak shaping and fades; YouTube additionally uses peak-constrained constant-gain normalization; YouTube uses 4x oversampled limiting and decoded peak verification."}
     if normalization is not None:
