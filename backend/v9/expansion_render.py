@@ -245,10 +245,10 @@ def render(root,bank,notes,frames,rng,pedal_controls=None,solo_sleep=False):
     if solo_sleep and bank=="steinway_b" and pedal_controls is None:
         # Do not truncate a chord at the next simultaneous attack.
         harmonic_ends=piano_pedal_releases(ordered)
-        pedal_ends=[min(frames/SR,harmonic_ends[i],n.end+((.28 if n.pitch<60 else .36) if gentle else (.65 if n.pitch<60 else .45))) for i,n in enumerate(ordered)]
+        pedal_ends=[min(frames/SR,harmonic_ends[i],n.end+((.12 if n.pitch<60 else .20) if gentle else (.65 if n.pitch<60 else .45))) for i,n in enumerate(ordered)]
     elif gentle and pedal_controls is not None:
         # Retain the performed note lengths; avoid long pedal wash in sleep mode.
-        pedal_ends=[min(end,n.end+(.28 if n.pitch<60 else .36)) for n,end in zip(ordered,pedal_ends)]
+        pedal_ends=[min(end,n.end+(.12 if n.pitch<60 else .20)) for n,end in zip(ordered,pedal_ends)]
     next_same={};reattacks={}
     if bank=="steinway_b":
         for i in range(len(ordered)-1,-1,-1):
@@ -294,7 +294,7 @@ def render(root,bank,notes,frames,rng,pedal_controls=None,solo_sleep=False):
             x=soft_piano_pitch(path,r["id"],n.pitch,r["measured_midi"]) if gentle else (dry_piano_pitch(path,r["id"],n.pitch,r["measured_midi"]) if solo_sleep else piano_pitch(path,r["id"],n.pitch,r["measured_midi"]))
             # Preserve the recorded decay, with a register-dependent release.
             # Shorten same-key tails at a reattack rather than stacking voices.
-            release=.35 if pedal_controls is not None else (((.26 if n.pitch<60 else .34) if gentle else (.75 if n.pitch<60 else .55)) if solo_sleep else (1.45 if n.pitch<60 else 1.15))
+            release=(.12 if n.pitch<60 else .20) if gentle else .35 if pedal_controls is not None else (((.26 if n.pitch<60 else .34) if gentle else (.75 if n.pitch<60 else .55)) if solo_sleep else (1.45 if n.pitch<60 else 1.15))
             end=min(frames,start+len(x),round(pedal_ends[i]*SR))
             if i in reattacks:end=min(end,round((reattacks[i]+(0. if solo_sleep else .06))*SR))
             length=end-start
@@ -321,5 +321,9 @@ def render(root,bank,notes,frames,rng,pedal_controls=None,solo_sleep=False):
         b=min(length//2,int(release*SR))
         if a:y[:a]*=(.5-.5*np.cos(np.linspace(0,np.pi,a)))[:,None]
         if b:y[-b:]*=(.5+.5*np.cos(np.linspace(0,np.pi,b)))[:,None]
-        out[start:start+length]+=y*(velocity/80)**(.95 if gentle else .6)
+        note_gain=(velocity/80)**(.95 if gentle else .6)
+        if gentle:
+            # C4 and above carry the melody; lower notes are accompaniment.
+            note_gain*=.20 if n.pitch<60 else .70
+        out[start:start+length]+=y*note_gain
     return out
