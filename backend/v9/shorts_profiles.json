@@ -1,0 +1,174 @@
+{
+  "version": 1,
+  "status": "design_catalog_only",
+  "duration_options_seconds": [
+    15,
+    20,
+    30,
+    45,
+    60
+  ],
+  "priorities": [
+    "emotional_piano",
+    "beautiful_memories",
+    "dreamy_escape"
+  ],
+  "profiles": [
+    {
+      "id": "emotional_piano",
+      "name": "Emotional piano",
+      "instruments": [
+        "felt piano",
+        "soft cello"
+      ],
+      "tempo_bpm": {
+        "min": 60,
+        "max": 70
+      },
+      "emotion": "Nostalgia",
+      "production_enabled": false
+    },
+    {
+      "id": "dreamy_escape",
+      "name": "Dreamy escape",
+      "instruments": [
+        "harp",
+        "piano",
+        "ocean"
+      ],
+      "tempo_bpm": {
+        "min": 55,
+        "max": 65
+      },
+      "emotion": "Peace",
+      "production_enabled": false
+    },
+    {
+      "id": "beautiful_memories",
+      "name": "Beautiful memories",
+      "instruments": [
+        "grand piano",
+        "violin"
+      ],
+      "tempo_bpm": {
+        "min": 65,
+        "max": 75
+      },
+      "emotion": "Happiness and longing",
+      "production_enabled": false
+    },
+    {
+      "id": "deep_healing",
+      "name": "Deep healing",
+      "instruments": [
+        "bansuri",
+        "tanpura",
+        "river"
+      ],
+      "tempo_bpm": {
+        "min": 45,
+        "max": 55
+      },
+      "emotion": "Inner peace",
+      "production_enabled": false
+    },
+    {
+      "id": "morning_happiness",
+      "name": "Morning happiness",
+      "instruments": [
+        "piano",
+        "acoustic guitar"
+      ],
+      "tempo_bpm": {
+        "min": 70,
+        "max": 85
+      },
+      "emotion": "Positivity",
+      "production_enabled": false
+    },
+    {
+      "id": "deep_sleep",
+      "name": "Deep sleep",
+      "instruments": [
+        "felt piano",
+        "gentle rain"
+      ],
+      "tempo_bpm": {
+        "min": 40,
+        "max": 60
+      },
+      "emotion": "Comfort and rest",
+      "production_enabled": false
+    }
+  ],
+  "opening": [
+    {
+      "start": 0,
+      "end": 2,
+      "goal": "Immediate soft distinctive melodic hook"
+    },
+    {
+      "start": 2,
+      "end": 5,
+      "goal": "Emotional connection through supporting harmony"
+    },
+    {
+      "start": 5,
+      "end": 10,
+      "goal": "Develop the phrase through harmonic change"
+    },
+    {
+      "start": 10,
+      "end": 13,
+      "goal": "Expressive musical satisfaction without loudness spike"
+    },
+    {
+      "start": 13,
+      "end": 15,
+      "goal": "Natural loop for 15s output; continue musical thought in longer shorts"
+    }
+  ],
+  "layers": [
+    "lead melody",
+    "harmony",
+    "accompaniment",
+    "supporting instruments",
+    "natural ambience"
+  ],
+  "performance": {
+    "phrasing": "question and answer",
+    "timing": "purposeful subtle rubato",
+    "velocity": "individual note expression",
+    "pedal": "controlled harmonic changes",
+    "harmony": "natural inversions, major sevenths, add9 and suspended chords",
+    "rhythm": "varied durations and meaningful pauses",
+    "articulation": "gentle and expressive",
+    "reverb": "minimal realistic acoustic space",
+    "repetition": "thematic variation, not mechanical loops"
+  },
+  "candidate_count": 10,
+  "score_weights": {
+    "opening_hook": 25,
+    "melodic_beauty": 25,
+    "emotional_connection": 20,
+    "human_performance": 10,
+    "acoustic_quality": 10,
+    "continuity": 5,
+    "seamless_loop": 5
+  },
+  "feedback_metrics": [
+    "stayed_to_watch",
+    "retention",
+    "replays",
+    "shares"
+  ],
+  "constraints": [
+    "Independent style-specific planning and validation; no cross-profile prompt inheritance",
+    "No long-form changes",
+    "Original compositions only; no reference melody copying",
+    "Missing instruments or incompatible tempo must block activation rather than silently substitute",
+    "No fabricated artistic scores or YouTube analytics",
+    "No paid API fallback",
+    "Listening validation required before artistic approval"
+  ]
+}
