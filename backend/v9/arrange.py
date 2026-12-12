@@ -465,15 +465,15 @@ def clean_track(x,name):
         hz,psd=welch(x,fs=SR,nperseg=min(8192,len(x)),axis=0)
         power=psd.sum(axis=1)
         total_power=max(float(power.sum()),1e-20)
-        body=float(power[(hz>=100)&(hz<250)].sum()/total_power)
+        body=float(power[(hz>=60)&(hz<250)].sum()/total_power)
         clarity=float(power[(hz>=700)&(hz<1800)].sum()/total_power)
         harshness=float(power[(hz>=2000)&(hz<4000)].sum()/total_power)
         # Small corrections only, conditional on measured band energy.
-        body_db=float(np.clip(10*math.log10(.22/max(body,1e-9)),-1.5,.5)) if body>.025 else 0.
+        body_db=float(np.clip(10*math.log10(.35*max(1-body,1e-9)/(.65*max(body,1e-9))),-1.5,.5)) if body>.025 else 0.
         clarity_db=min(.8,max(0.,10*math.log10(.09/max(clarity,1e-9)))) if clarity>.01 and harshness<.035 else 0.
         harsh_db=min(1.5,max(0.,10*math.log10(max(harshness,1e-9)/.05)))
         original=x.copy()
-        for lo,hi,db in [(100,250,body_db),(700,1800,clarity_db),(2000,4000,-harsh_db)]:
+        for lo,hi,db in [(60,250,body_db),(700,1800,clarity_db),(2000,4000,-harsh_db)]:
             if abs(db)<.05:continue
             band=sosfiltfilt(butter(2,[lo,hi],fs=SR,btype="bandpass",output="sos"),original,axis=0)
             x=(x+(10**(db/20)-1)*band).astype(np.float32)
@@ -490,7 +490,8 @@ def clean_track(x,name):
         me=float(np.mean(mid*mid,dtype=np.float64))
         se=float(np.mean(side*side,dtype=np.float64))
         ratio=se/max(me,1e-20)
-        width=min(1.30,max(1.,math.sqrt(.16/max(ratio,1e-12)))) if .005<ratio<.16 else 1.
+        target_ratio=(1-.29)/(1+.29)
+        width=min(1.6,max(1.,math.sqrt(target_ratio/max(ratio,1e-12)))) if .005<ratio<target_ratio else 1.
         # Preserve centre and low-frequency stability; enhance only existing
         # upper side information using a zero-phase filter.
         if width>1.01:
@@ -520,7 +521,7 @@ def clean_track(x,name):
                 consistency=float(np.mean(np.sign(ratios)==np.sign(imbalance)))
                 # Do not correct deliberate note-by-note stereo placement.
                 # Attenuate only the louder channel, maximum 3 dB.
-                correction=min(3.,max(0.,min(abs(imbalance),abs(global_ratio))-.5)) if consistency>=.7 and imbalance*global_ratio>0 else 0.
+                correction=min(3.,max(0.,min(abs(imbalance),abs(global_ratio))-.1)) if consistency>=.7 and imbalance*global_ratio>0 else 0.
                 channel=0 if imbalance>0 else 1
                 before=10*math.log10(max(float(np.mean(x[:,0]**2,dtype=np.float64)),1e-20)/max(float(np.mean(x[:,1]**2,dtype=np.float64)),1e-20))
                 if correction>0:x[:,channel]*=10**(-correction/20)
