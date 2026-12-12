@@ -105,7 +105,7 @@ def seed_for(*parts):return int(hashlib.sha256(":".join(map(str,(creative_seed,*
 if not job_id.isalnum():p.error("Job ID must be alphanumeric")
 job=ROOT/"jobs"/job_id; job.mkdir(parents=True,exist_ok=True)
 manifest=job/"job.json"
-config={"quality_revision":63,"mastering":a.mastering,"seed_variation":a.seed_variation,"seed":creative_seed,"aac_mode":a.aac_mode,"tuning":a.tuning,"nature_layers":a.nature_layers,"composition":a.composition,"engine":a.engine,"preset":a.preset,"seconds":a.seconds,"format":a.format,"variations":a.variations}
+config={"quality_revision":64,"mastering":a.mastering,"seed_variation":a.seed_variation,"seed":creative_seed,"aac_mode":a.aac_mode,"tuning":a.tuning,"nature_layers":a.nature_layers,"composition":a.composition,"engine":a.engine,"preset":a.preset,"seconds":a.seconds,"format":a.format,"variations":a.variations}
 if a.bpm is not None:config['bpm']=a.bpm
 external_score=job/"chatgpt_score.mid" if os.environ.get("AURALUNA_CHATGPT_SCORE")=="1" else None
 if external_score is not None:
@@ -270,6 +270,11 @@ def get_loop(nature):
         g=math.gcd(s,SR);x=resample_poly(x,SR//g,s//g,axis=0)
     if x.shape[1]==1:x=np.repeat(x,2,axis=1)
     x=x[:,:2].copy();x-=x.mean(axis=0)
+    if os.environ.get("AURALUNA_ACOUSTIC_ENHANCER","auto")=="auto":
+        # Natural ambience is intentional sound. Remove only subsonic rumble;
+        # never apply speech denoising or broadband gating to nature recordings.
+        from scipy.signal import butter, sosfilt
+        x=sosfilt(butter(2,20,fs=SR,btype="highpass",output="sos"),x,axis=0).astype(np.float32)
     n=min(3*SR,len(x)//4)
     if n<1:raise RuntimeError("Invalid ambience")
     w=(.5-.5*np.cos(np.linspace(0,np.pi,n,dtype=np.float32)))[:,None]
@@ -1138,6 +1143,7 @@ for v in range(1,a.variations+1):
     quality["nature_recordings"]=json.loads(os.environ.get("AURALUNA_NATURE_SELECTION","{}"))
     quality["nature_mix_normalization"]=layer_scale
     quality["nature_automix"]=nature_mixer.report() if auto_nature else {"enabled":False}
+    quality["production_polish"]={"enabled":os.environ.get("AURALUNA_ACOUSTIC_ENHANCER","auto")=="auto","nature_processing":"DC removal, optional 20 Hz rumble filter and seamless loop; no speech noise gate","final_mix_processing":"Existing profile-specific mastering and decoded peak verification; no blanket speech enhancement"}
     if longest_quiet>20*SR:quality["warnings"].append("Extended quiet passage; listen to verify it is intentional.")
     if stats["limited_samples"]>stats["samples"]*.01:quality["warnings"].append("Frequent peak limiting; review dynamics.")
     similarities=[x["similarity"] for k,x in state["sections"].items() if k.startswith(f"{v}:") and x.get("similarity") is not None]
