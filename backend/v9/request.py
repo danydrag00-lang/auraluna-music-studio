@@ -21,7 +21,7 @@ PRESETS={
 "forest_relaxation":([],"forest"),"river_relaxation":([],"river")}
 ALIASES={"felt_piano":r"felt piano|soft piano","grand_piano":r"grand piano|acoustic piano","flute":r"\bflute\b","cello":r"\bcello\b","harp":r"\bharp\b","handpan":r"\bhandpan\b","bansuri":r"\bbansuri\b|bamboo flute","singing_bowls":r"singing bowls?|tibetan bowls?","clarinet":r"\bclarinet\b","oboe":r"\boboe\b","bassoon":r"\bbassoon\b","nylon_guitar":r"\b(?:nylon(?: string)? )?guitar\b","upright_piano":r"upright piano|meta piano","steel_guitar":r"steel(?: string)? guitar","steinway_b":r"steinway(?: b)?|grand piano","concert_harp":r"concert harp","orchestral_flute":r"orchestral flute","cello_section":r"cello section"}
 NATURE={"rain","river","ocean","forest","none"}
-def normalize(r):
+def normalize(r,*,allow_trained_nature=False):
     if not isinstance(r,dict):raise ValueError("Expected JSON object")
     prompt=r.get("prompt","")
     if not isinstance(prompt,str) or len(prompt)>2000:raise ValueError("Prompt must be text up to 2000 characters")
@@ -67,7 +67,7 @@ def normalize(r):
     if not isinstance(gains,dict) or any(k not in instruments or type(v) not in (int,float) or not math.isfinite(v) or not -60<=v<=12 for k,v in gains.items()):raise ValueError("Invalid gain offsets")
     engine=r.get("engine","aria")
     if engine not in ("aria","fast","studio","trained"):raise ValueError("Invalid composition engine")
-    if engine=="trained" and (instruments!=["steinway_b"] or preset!="deep_sleep" or seconds>3600 or variations!=1 or layers or fmt!="m4a" or r.get("aac_mode")!="balanced" or r.get("mastering")!="sleep" or r.get("extension") or r.get("regenerate")):raise ValueError("Trained beta requires solo Steinway deep sleep, balanced M4A, one variation, no ambience or extension, up to one hour")
+    if engine=="trained" and (instruments!=["steinway_b"] or preset!="deep_sleep" or seconds>3600 or variations!=1 or (layers and not allow_trained_nature) or fmt!="m4a" or r.get("aac_mode")!="balanced" or r.get("mastering")!="sleep" or r.get("extension") or r.get("regenerate")):raise ValueError("Trained beta requires solo Steinway deep sleep, balanced M4A, one variation, no extension, up to one hour; ambience is available in the local nature mixer only")
     if engine!="trained" and set(instruments)&{"clarinet","oboe","bassoon","nylon_guitar","upright_piano","steel_guitar","steinway_b","concert_harp","orchestral_flute","cello_section"} and ((engine not in ("fast","studio") and set(instruments)!={"steinway_b"}) or seconds*variations>180 or r.get("extension") or r.get("regenerate")):raise ValueError("Experimental woodwinds: Fast/Studio, 3 total minutes maximum, no extension or regeneration")
     composition=r.get("composition","independent")
     if composition not in ("independent","thematic"):raise ValueError("Invalid composition style")
