@@ -573,7 +573,7 @@ for v in range(1,a.variations+1):
             # Compare with the previously corrected block. Absolute pre-master
             # silence is not equivalent to decoded silence after normalization.
             if progressive_previous is not None and min(level,progressive_previous)>-65 and 3<=t<a.seconds-3:
-                target=max(target,level-progressive_previous-9.)
+                target=max(target,level-progressive_previous-(12. if reference_master else 9.))
             target=min(18.,target)
             if target>old+.1:
                 progressive_report["repairs"].append({"seconds":round(t,3),"source_rms_dbfs":round(level,2),"attenuation_db":round(target,2)})
@@ -583,7 +583,7 @@ for v in range(1,a.variations+1):
             gains=np.full(len(block),target,dtype=np.float32)
             gains[:ramp]=np.linspace(old,target,ramp,dtype=np.float32)
             block*=10**(-gains[:,None]/20)
-            progressive_previous=10*math.log10(max(float(np.mean(block*block,dtype=np.float64)),1e-24))
+            progressive_previous=level if reference_master else 10*math.log10(max(float(np.mean(block*block,dtype=np.float64)),1e-24))
             progressive_gain_db=target
             progressive_frames+=len(block)
             progressive_report["checked_blocks"]+=1
