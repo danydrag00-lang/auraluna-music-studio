@@ -62,9 +62,14 @@ class Regression(unittest.TestCase):
             self.assertEqual(studio.STATE["state"],"FAILED")
             self.assertIn("new unused job directory",studio.STATE["error"])
             self.assertEqual((old/"chatgpt_score.mid").read_bytes(),b"old score")
-            studio.run_job({"job":"new"},resume=1)
-            self.assertIn("Resume disabled",studio.STATE["error"])
-            self.assertNotIn("Resume saved production",studio.HTML)
+            (Path(temp)/"logs").mkdir()
+            studio.STATE["state"]="RUNNING"
+            with patch.object(studio,"install_nature_layers",side_effect=RuntimeError("recovery reached renderer setup")):
+                studio.run_job({"job":"previous","subscription_composer":True},resume=1)
+            self.assertIn("recovery reached renderer setup",studio.STATE["error"])
+            self.assertEqual((old/"chatgpt_score.mid").read_bytes(),b"old score")
+            self.assertIn("RECOVER SAME COMPOSITION",(Path(temp)/"logs"/"previous.log").read_text())
+            self.assertIn("Resume / Retry same generation",studio.HTML)
 
     def test_calm_opening_peak_note_repair(self):
         import ast,math
@@ -433,8 +438,8 @@ class StudioRegression(unittest.TestCase):
                     self.assertEqual(json.loads(response.read())["state"],"IDLE")
                     conn.request("POST","/resume",body="{}",headers={"X-Auraluna-Token":s.TOKEN,"Origin":f"http://127.0.0.1:{port}"})
                     response=conn.getresponse()
-                    self.assertEqual(response.status,410)
-                    self.assertIn("Resume disabled",json.loads(response.read())["error"])
+                    self.assertEqual(response.status,409)
+                    self.assertIn("No stopped production",json.loads(response.read())["error"])
                     conn.request("POST","/stop",body="{}",headers={"X-Auraluna-Token":s.TOKEN,"Origin":"https://example.com"})
                     response=conn.getresponse()
                     self.assertEqual(response.status,403)
