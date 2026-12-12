@@ -295,6 +295,37 @@ class ContinuousSubscriptionRegression(unittest.TestCase):
         with self.assertRaises(ValueError):
             validate_pedal([],prior,200,300,300)
 
+    def test_interrupted_job_recovery(self):
+        import local_studio as studio
+        from unittest.mock import patch
+        from pathlib import Path
+        import tempfile,time
+        request=normalize(dict(engine="trained",preset="deep_sleep",bpm=60,instruments=["steinway_b"],
+            nature="none",seconds=300,format="m4a",aac_mode="balanced",mastering="sleep",variations=1,job="recover"))
+        request.update(subscription_composer=True,continuous_subscription=True)
+        with tempfile.TemporaryDirectory() as d, patch.object(studio,"ROOT",Path(d)), patch.object(studio,"STATE",{}):
+            studio.STATE.update(state="RUNNING",job="recover",seconds=300,request=request,
+                prompt="fixture piano",profile={},resumable=True,resume=0,started=time.monotonic()-12.)
+            studio.persist_active()
+            studio.STATE.clear()
+            studio.restore_active()
+            self.assertEqual(studio.STATE["state"],"CANCELLED")
+            self.assertTrue(studio.STATE["request"]["continuous_subscription"])
+            self.assertTrue(studio.STATE["resumable"])
+            self.assertGreaterEqual(studio.elapsed_state(studio.STATE),11.)
+
+    def test_stop_terminates_process_group(self):
+        import local_studio as studio
+        from unittest.mock import patch
+        import subprocess,sys,signal,os
+        proc=subprocess.Popen([sys.executable,"-c","import time;time.sleep(60)"],start_new_session=True)
+        try:
+            with patch.object(studio,"STATE",{"state":"STOPPING"}):
+                os.killpg(proc.pid,signal.SIGTERM)
+                self.assertEqual(studio.wait_child(proc),-signal.SIGTERM)
+        finally:
+            if proc.poll() is None:proc.kill();proc.wait()
+
     def test_checkpoint_recovery_without_replanning(self):
         from long_subscription import compose,PLAN,PASSAGE,spans
         from unittest.mock import patch
