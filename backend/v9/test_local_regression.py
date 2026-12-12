@@ -4,6 +4,28 @@ from producer_brain import shape_sleep, evaluate
 from request import normalize, command
 
 class Regression(unittest.TestCase):
+    def test_encoded_true_peak_recovery(self):
+        import ast,math
+        from pathlib import Path
+        # The production controller executes a job at import; load only its
+        # pure filter-building and peak-feedback helpers.
+        source=Path(__file__).with_name("produce.py")
+        tree=ast.parse(source.read_text())
+        names={"encoded_peak_padding","master_filter_tail"}
+        definitions=[node for node in tree.body if isinstance(node,ast.FunctionDef) and node.name in names]
+        self.assertEqual(len(definitions),2)
+        scope={"math":math}
+        exec(compile(ast.Module(body=definitions,type_ignores=[]),str(source),"exec"),scope)
+        pad=scope["encoded_peak_padding"]
+        filters=scope["master_filter_tail"]
+        self.assertAlmostEqual(pad(0,-.7,-1.2),1.)
+        self.assertAlmostEqual(pad(1.,-1.1,-1.2),1.6)
+        self.assertEqual(pad(1.,-1.3,-1.2),1.)
+        self.assertEqual(pad(0,-1.2,-1.2),0.)
+        self.assertTrue(filters(8.,-1.5,1.).endswith("aresample=48000,volume=-1.000000dB"))
+        self.assertIn("level=false",filters(8.,-1.5,1.))
+        with self.assertRaises(ValueError):pad(0,float("nan"),-1.2)
+
     def test_master_planning_timeout_retries_and_saves(self):
         import io,json,tempfile
         from pathlib import Path
