@@ -127,34 +127,75 @@ def run_job(r,prompt="",profile=None,resume=0):
                 target=ROOT/"jobs"/r["job"]/"chatgpt_score.mid"
                 target.parent.mkdir(parents=True,exist_ok=True)
                 if not target.exists():
-                    with tempfile.TemporaryDirectory(prefix="auraluna-compose-") as scratch:
-                        work=Path(scratch)
-                        cmd,env=codex_command(prompt,r["seconds"],r["bpm"],work)
+                    feedback=""
+                    for attempt in range(1,4):
                         with LOCK:
                             if STATE["state"]=="STOPPING":
                                 STATE["state"]="CANCELLED";return
-                            PROCESS=subprocess.Popen(cmd,cwd=work,env=env,stdout=f,stderr=subprocess.STDOUT,start_new_session=True)
-                        try:code=PROCESS.wait(timeout=900)
-                        except subprocess.TimeoutExpired:
-                            import signal
-                            os.killpg(PROCESS.pid,signal.SIGTERM)
-                            PROCESS.wait()
-                            raise RuntimeError("Subscription composer timed out")
-                        with LOCK:
-                            if STATE["state"]=="STOPPING":
-                                STATE["state"]="CANCELLED";return
-                        if code or not (work/"score.json").is_file():
-                            raise RuntimeError("Codex composition failed; check subscription allowance and local log. No API fallback.")
-                        write_score(json.loads((work/"score.json").read_text()),target,r["seconds"],r["bpm"])
+                            STATE.update(phase="checking ChatGPT login",composeAttempt=attempt,composeAttempts=3,progress=3)
+                        with tempfile.TemporaryDirectory(prefix="auraluna-compose-") as scratch:
+                            work=Path(scratch)
+                            cmd,env=codex_command(prompt,r["seconds"],r["bpm"],work,feedback=feedback)
+                            with LOCK:
+                                if STATE["state"]=="STOPPING":
+                                    STATE["state"]="CANCELLED";return
+                                STATE.update(phase="composing" if attempt==1 else "correcting composition",progress=10)
+                                print(f"Subscription composition attempt {attempt}/3",file=f,flush=True)
+                                offset=log.stat().st_size
+                                PROCESS=subprocess.Popen(cmd,cwd=work,env=env,stdout=f,stderr=subprocess.STDOUT,start_new_session=True)
+                            deadline=time.monotonic()+300
+                            try:
+                                while PROCESS.poll() is None:
+                                    if time.monotonic()>=deadline:raise RuntimeError("Codex composition timed out after 5 minutes; no API fallback")
+                                    with LOCK:
+                                        if STATE["state"]=="STOPPING":break
+                                    time.sleep(1)
+                                with LOCK:cancelled=STATE["state"]=="STOPPING"
+                            finally:
+                                if PROCESS.poll() is None:
+                                    import signal
+                                    try:os.killpg(PROCESS.pid,signal.SIGTERM)
+                                    except ProcessLookupError:pass
+                                    try:PROCESS.wait(timeout=5)
+                                    except subprocess.TimeoutExpired:
+                                        try:os.killpg(PROCESS.pid,signal.SIGKILL)
+                                        except ProcessLookupError:pass
+                                        PROCESS.wait(timeout=5)
+                            code=PROCESS.returncode
+                            with LOCK:
+                                PROCESS=None
+                                if STATE["state"]=="STOPPING":
+                                    STATE["state"]="CANCELLED";return
+                                STATE.update(phase="validating composition",progress=35)
+                            if code or not (work/"score.json").is_file():
+                                with log.open("rb") as reader:
+                                    reader.seek(max(offset,log.stat().st_size-12000))
+                                    tail=reader.read().decode(errors="replace")
+                                errors=[line.strip() for line in tail.splitlines() if re.search(r"error|rate limit|usage limit|quota|allowance",line,re.I)]
+                                detail=errors[-1][:500] if errors else f"Codex exited with code {code}"
+                                raise RuntimeError("Codex failed: "+detail+"; no paid API fallback")
+                            try:
+                                write_score(json.loads((work/"score.json").read_text()),target,r["seconds"],r["bpm"])
+                            except (ValueError,KeyError,TypeError) as exc:
+                                feedback=str(exc)[:1200]
+                                print(f"Score rejected ({attempt}/3): {feedback}",file=f,flush=True)
+                                with LOCK:STATE.update(phase="composition rejected; revising",revisionFeedback=feedback)
+                                if attempt==3:raise RuntimeError("Composition rejected after 3 attempts: "+feedback) from exc
+                                continue
+                            with LOCK:
+                                STATE.pop("revisionFeedback",None)
+                                STATE.update(phase="score accepted; preparing audio",progress=45)
+                            break
                 r["chatgpt_score"]=True
             with LOCK:
                 if STATE["state"]=="STOPPING":
                     STATE["state"]="CANCELLED";return
+                STATE.update(phase="rendering",progress=45 if r.get("subscription_composer") else 0)
                 PROCESS=subprocess.Popen(command(r,70),env=dict(ENV,AURALUNA_RESUME_ATTEMPT=str(resume),AURALUNA_CHATGPT_SCORE="1" if r.get("chatgpt_score") else "0",AURALUNA_SLEEP_TOUCH=(profile or {}).get("touch","gentle"),AURALUNA_SLEEP_DENOISE=(profile or {}).get("denoise","off"),AURALUNA_SLEEP_REVERB=(profile or {}).get("reverb","off")),stdout=f,stderr=subprocess.STDOUT,start_new_session=True)
             code=PROCESS.wait()
         with LOCK:
             if STATE["state"]=="STOPPING":STATE["state"]="CANCELLED"
-            elif code:STATE.update(state="FAILED",error=failure_reason(r["job"],code))
+            elif code:STATE.update(state="FAILED",phase="failed",error=failure_reason(r["job"],code))
             else:
                 folder=job_folder()
                 report=json.loads((folder/"completed.json").read_text())
@@ -162,9 +203,11 @@ def run_job(r,prompt="",profile=None,resume=0):
                 try:
                     (folder/"local_metadata.json").write_text(json.dumps(dict(prompt=prompt,profile=profile,elapsed=round(time.monotonic()-STATE["started"],1))))
                 except (OSError,ValueError,TypeError) as exc:print("Library metadata warning:",exc,flush=True)
-                STATE.update(state="COMPLETE",artisticApproval=False)
+                STATE.update(state="COMPLETE",phase="complete",progress=100,artisticApproval=False)
     except Exception as e:
-        with LOCK:STATE.update(state="FAILED",error=str(e))
+        with LOCK:
+            if STATE["state"]=="STOPPING":STATE.update(state="CANCELLED",phase="cancelled")
+            else:STATE.update(state="FAILED",error=str(e),phase="failed")
     finally:
         with LOCK:
             PROCESS=None
@@ -178,7 +221,7 @@ let last='';
 async function loadLibrary(){try{const j=await api('/library');q('library-status').textContent=j.items.length+' verified saved productions';const rows=j.items.map(t=>{const row=document.createElement('section');row.style.cssText='border-bottom:1px solid #444;padding:16px 0';const h=document.createElement('strong');h.textContent='Deep Sleep Piano · '+fmt(t.seconds);const detail=document.createElement('p');detail.textContent=new Date(t.created*1000).toLocaleString()+' · '+(t.bytes/1e6).toFixed(1)+' MB'+(typeof t.elapsed==='number'?' · Generated in '+fmt(t.elapsed):'');const desc=document.createElement('p');desc.textContent=(t.prompt||'Previously generated music')+' · ID '+t.job;const a=document.createElement('audio');a.controls=true;a.preload='none';a.src='/audio/'+t.job;const b=document.createElement('a');b.href=a.src;b.download='auraluna-'+t.job+'.m4a';b.textContent='Download music';row.append(h,detail,desc,a,b);return row});q('library').replaceChildren(...rows)}catch(e){q('library-status').textContent=e.message}}
 q('refresh').onclick=loadLibrary;
 const fmt=n=>{n=Math.max(0,Math.floor(n));return [Math.floor(n/3600),Math.floor(n%3600/60),n%60].map(x=>String(x).padStart(2,'0')).join(':')};
-async function poll(){try{let j=await api('/status');q('s').textContent=j.state+(j.error?' · '+j.error:'')+(j.job?' · ID '+j.job:'');q('g').disabled=['RUNNING','STOPPING'].includes(j.state);q('c').disabled=j.state!=='RUNNING';q('resume').disabled=!j.resumable||!['FAILED','CANCELLED'].includes(j.state);q('l').textContent=j.log||'';q('profile').textContent=j.profile?'Applied profile: '+j.profile.bpm+' BPM · '+j.profile.touch+' touch · noise reduction: '+j.profile.denoise+' · reverb: '+j.profile.reverb+' · '+j.profile.brief:'';q('timing').textContent='Elapsed: '+(j.elapsed==null?'—':fmt(j.elapsed))+(j.phase?' · '+j.phase:'')+(j.totalSections?' · '+j.completedSections+'/'+j.totalSections:'');q('progress').value=j.state==='COMPLETE'?100:(j.progress||0);if(j.state==='COMPLETE'&&last!==j.job){last=j.job;let a=document.createElement('audio');a.controls=true;a.src='/audio/'+j.job;let b=document.createElement('a');b.href=a.src;b.download='auraluna-'+j.job+'.m4a';b.textContent='Download music';q('o').replaceChildren(a,b);await loadLibrary();}}catch(e){q('s').textContent=e.message}}
+async function poll(){try{let j=await api('/status');q('s').textContent=j.state+(j.error?' · '+j.error:'')+(j.job?' · ID '+j.job:'');q('g').disabled=['RUNNING','STOPPING'].includes(j.state);q('c').disabled=j.state!=='RUNNING';q('resume').disabled=!j.resumable||!['FAILED','CANCELLED'].includes(j.state);q('l').textContent=j.log||'';q('profile').textContent=j.profile?'Applied profile: '+j.profile.bpm+' BPM · '+j.profile.touch+' touch · noise reduction: '+j.profile.denoise+' · reverb: '+j.profile.reverb+' · '+j.profile.brief:'';q('timing').textContent='Elapsed: '+(j.elapsed==null?'—':fmt(j.elapsed))+(j.phase?' · '+j.phase:'')+(j.totalSections?' · '+j.completedSections+'/'+j.totalSections:'')+(j.composeAttempt?' · Composition attempt '+j.composeAttempt+'/'+j.composeAttempts:'')+(j.revisionFeedback?' · '+j.revisionFeedback:'');q('progress').value=j.state==='COMPLETE'?100:(j.progress||0);if(j.state==='COMPLETE'&&last!==j.job){last=j.job;let a=document.createElement('audio');a.controls=true;a.src='/audio/'+j.job;let b=document.createElement('a');b.href=a.src;b.download='auraluna-'+j.job+'.m4a';b.textContent='Download music';q('o').replaceChildren(a,b);await loadLibrary();}}catch(e){q('s').textContent=e.message}}
 q('source').onchange=()=>{q('chatgpt').hidden=q('source').value!=='chatgpt';q('subscription').hidden=q('source').value!=='subscription'};
 q('brief').onclick=async()=>{const brief='Create an original solo acoustic piano MIDI file for Auraluna, '+q('d').value+' seconds, 60 BPM. Follow my uploaded deep sleep piano reference: C4–C5 melodic register, C2–C3 open bass, pentatonic/modal harmony, gentle legato, slowly changing chords, soft dynamics, no repeated hooks or abrupt pitch changes, natural phrasing with breathing spaces, no strong final cadence. Keep the entire piece continuous and original, not looped. Provide a downloadable .mid file, not code alone. My musical request: '+q('p').value;try{await navigator.clipboard.writeText(brief);q('score-status').textContent='Request copied. Paste into ChatGPT.'}catch(e){q('score-status').textContent=brief}};
 q('g').onclick=async()=>{q('g').disabled=true;try{const data={prompt:q('p').value,seconds:Number(q('d').value),denoise:q('nr').value,reverb:q('rv').value,touch:q('touch').value,source:q('source').value};if(data.source==='chatgpt'){const f=q('score').files[0];if(!f||f.size>1048576)throw Error('Select a MIDI file under 1 MB');const bytes=new Uint8Array(await f.arrayBuffer());let raw='';for(let i=0;i<bytes.length;i+=8192)raw+=String.fromCharCode(...bytes.subarray(i,i+8192));data.midi=btoa(raw)}await api('/generate',data);q('o').replaceChildren();await poll()}catch(e){q('s').textContent=e.message;q('g').disabled=false}};
@@ -214,7 +257,9 @@ class Handler(BaseHTTPRequestHandler):
                     with log.open("rb") as f:f.seek(max(0,log.stat().st_size-6000));result["log"]=f.read().decode(errors="replace")
             if "started" in result:
                 result["elapsed"]=round(max(0,result.get("finished",time.monotonic())-result["started"]),1)
-                result.update(production_progress(log))
+                progress=production_progress(log)
+                if result.get("state")=="RUNNING" and progress.get("phase")!="initialising":result.update(progress)
+                elif "phase" not in result:result.update(progress)
             return self.send_json(result)
         self.send_json({"error":"Not found"},404)
     def do_POST(self):
