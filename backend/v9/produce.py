@@ -550,7 +550,8 @@ for v in range(1,a.variations+1):
     # Adaptive subtractive EQ: gentle band attenuation only when excessive energy
     # is measured. Continuous filter state and smoothed gain across blocks.
     # Original mastering is deliberately untouched.
-    eq_enabled=a.mastering in ("sleep","spa","youtube")
+    stable_sleep_piano=(a.engine=="trained" and a.preset=="deep_sleep" and instruments=="steinway_b" and os.environ.get("AURALUNA_SLEEP_TOUCH")=="gentle")
+    eq_enabled=a.mastering in ("sleep","spa","youtube") and not stable_sleep_piano
     eq_report={"enabled":eq_enabled,"method":"adaptive subtractive band EQ","bands":[]}
     if eq_enabled:
         from scipy.signal import butter,sosfilt
