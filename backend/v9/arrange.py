@@ -445,6 +445,15 @@ def clean_track(x,name):
         if os.environ.get("AURALUNA_SLEEP_DENOISE")=="gentle":x,restoration=restore_noise(x,gentle=True)
         else:restoration={"status":"bypassed_dry_piano_reference"}
     elif name not in ("bansuri","singing_bowls"):x,restoration=restore_noise(x)
+    if dry_sleep_piano and name=="steinway_b" and os.environ.get("AURALUNA_CHATGPT_SCORE")=="1":
+        # Warm reference timbre: measured recording has ~99.46% spectral
+        # power below 1 kHz. Start with conservative shaping rather than
+        # force exact matching or erase natural acoustic overtones.
+        x=sosfilt(butter(2,40,fs=SR,btype="highpass",output="sos"),x,axis=0)
+        brightness=sosfilt(butter(2,1000,fs=SR,btype="highpass",output="sos"),x,axis=0)
+        x=x-(1-10**(-5/20))*brightness
+        x=sosfilt(butter(2,4800,fs=SR,btype="lowpass",output="sos"),x,axis=0).astype(np.float32)
+        restoration["reference_tone"]={"highpass_hz":40,"upper_band_reduction_db":5,"upper_band_hz":1000,"lowpass_hz":4800,"scope":"Conservative starting EQ, not exact spectral match"}
     band=sosfilt(butter(2,[200,500],fs=SR,btype="bandpass",output="sos"),x,axis=0)
     fraction=float(np.mean(band*band,dtype=np.float64))/max(float(np.mean(x*x,dtype=np.float64)),1e-12)
     cut=0.
