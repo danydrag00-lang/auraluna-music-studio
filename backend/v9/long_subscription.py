@@ -128,6 +128,10 @@ def validate_rows(rows, seconds, start, end, prefix=()):
             groups.append(n["start"])
     if len(groups)/(end-start)>2:
         raise ValueError("Wind-down onset rate exceeds 2/s")
+    for lo,hi,label,cap in schedule(seconds):
+        a,b=max(start,lo),min(end,hi)
+        if b-a>=20 and sum(a<=t<b for t in groups)/(b-a)>cap:
+            raise ValueError("Onset density exceeds planned zone: "+label)
     return all_rows
 
 def patch(rows, edits, issues):
@@ -154,7 +158,6 @@ def query_codex(prompt, schema, seconds, bpm):
         cmd,env=codex_command("Solo piano",seconds,bpm,work)
         # Only the structured data schema and music brief differ.
         (work/"schema.json").write_text(compact(schema))
-        cmd[-1]=prompt+"\nReturn only the JSON schema. No tools, commands or network calls."
         # Pass brief via stdin to avoid OS command-length limits for long memory.
         cmd[-1]="-"
         print("Subscription authenticated; requesting structured score data",flush=True)
@@ -206,15 +209,26 @@ def compose(folder, seconds, bpm, prompt, query=query_codex):
             "New attacks must be in interval; sustained notes may cross its end. "+\
             "Return notes and concise harmonic context for the next continuation."
         print(f"Composing continuation {k+1}/{len(intervals)}",flush=True)
-        result=query(brief,PASSAGE,seconds,bpm)
+        pending=folder/"long_pending.json"
+        saved=json.loads(pending.read_text()) if pending.exists() else {}
+        if saved.get("continuation")==k and "harmonic_context" in saved:
+            result=saved
+        else:
+            result=query(brief,PASSAGE,seconds,bpm)
         rows=result["notes"]
         context=result["harmonic_context"]
         if not isinstance(context,str) or not context.strip():
             raise ValueError("Missing harmonic continuation context")
         # Persist the candidate separately, without overwriting accepted notes.
-        pending=folder/"long_pending.json"
+        atomic_json(pending,{"continuation":k,"notes":rows,"harmonic_context":context})
         for attempt in range(4):
-            all_rows=validate_rows(rows,seconds,start,end,prefix)
+            try:
+                all_rows=validate_rows(rows,seconds,start,end,prefix)
+            except (ValueError, TypeError, KeyError):
+                # A structurally invalid candidate is not safe to patch by pitch.
+                # Retain diagnostic data but permit a new candidate on Retry.
+                os.replace(pending,folder/"long_invalid_candidate.json")
+                raise
             issues=duplicates(all_rows)
             if not issues:
                 break
@@ -226,7 +240,7 @@ def compose(folder, seconds, bpm, prompt, query=query_codex):
                 if ids:targets.append(dict(issue,indices=ids))
             if not targets:
                 raise ValueError("Repeated melody in previously accepted score")
-            atomic_json(pending,{"continuation":k,"notes":rows,"issues":targets})
+            atomic_json(pending,{"continuation":k,"notes":rows,"issues":targets,"harmonic_context":context})
             if attempt==3:
                 raise ValueError("Targeted melody correction exhausted: "+compact(targets[:4]))
             print(f"Correcting continuation {k+1}: {len(targets)} repeated melodic signatures",flush=True)
@@ -238,13 +252,15 @@ def compose(folder, seconds, bpm, prompt, query=query_codex):
                 "Preserve all other notes, timing, velocity and harmony.",PATCH,seconds,bpm)
             rows=patch(rows,repair["edits"],targets[:8])
             state["corrections"].append({"continuation":k,"edits":repair["edits"]})
+            atomic_json(pending,{"continuation":k,"notes":rows,"harmonic_context":context})
         # Reuse existing reference continuity gates on the full accumulated
         # composition, including phrase boundaries, before accepting.
         import pretty_midi as pm
         notes=[pm.Note(n["velocity"],n["pitch"],n["start"],n["end"]) for n in all_rows]
         concerns=review_continuity(notes)
         if concerns:
-            atomic_json(pending,{"continuation":k,"notes":rows,"concerns":concerns})
+            atomic_json(folder/"long_invalid_candidate.json",{"continuation":k,"notes":rows,"concerns":concerns,"harmonic_context":context})
+            pending.unlink(missing_ok=True)
             raise ValueError("Master continuity: "+"; ".join(concerns))
         state.update(notes=all_rows,harmonic_context=context,accepted=k+1)
         atomic_json(checkpoint,state)
