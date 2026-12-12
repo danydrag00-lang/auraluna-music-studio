@@ -122,12 +122,13 @@ def run_job(r,prompt="",profile=None,resume=0):
         log=ROOT/"logs"/(r["job"]+".log")
         with log.open("a" if resume else "w") as f:
             if r.get("subscription_composer"):
-                from subscription_composer import codex_command,write_score
+                from subscription_composer import codex_command,write_score,apply_melody_edits
                 import tempfile
                 target=ROOT/"jobs"/r["job"]/"chatgpt_score.mid"
                 target.parent.mkdir(parents=True,exist_ok=True)
                 if not target.exists():
                     feedback=""
+                    previous=None
                     for attempt in range(1,4):
                         with LOCK:
                             if STATE["state"]=="STOPPING":
@@ -135,7 +136,7 @@ def run_job(r,prompt="",profile=None,resume=0):
                             STATE.update(phase="checking ChatGPT login",composeAttempt=attempt,composeAttempts=3,progress=3)
                         with tempfile.TemporaryDirectory(prefix="auraluna-compose-") as scratch:
                             work=Path(scratch)
-                            cmd,env=codex_command(prompt,r["seconds"],r["bpm"],work,feedback=feedback)
+                            cmd,env=codex_command(prompt,r["seconds"],r["bpm"],work,feedback=feedback,previous=previous)
                             with LOCK:
                                 if STATE["state"]=="STOPPING":
                                     STATE["state"]="CANCELLED";return
@@ -174,10 +175,20 @@ def run_job(r,prompt="",profile=None,resume=0):
                                 errors=[line.strip() for line in tail.splitlines() if re.search(r"error|rate limit|usage limit|quota|allowance",line,re.I)]
                                 detail=errors[-1][:500] if errors else f"Codex exited with code {code}"
                                 raise RuntimeError("Codex failed: "+detail+"; no paid API fallback")
+                            candidate=None
                             try:
-                                write_score(json.loads((work/"score.json").read_text()),target,r["seconds"],r["bpm"])
+                                result=json.loads((work/"score.json").read_text())
+                                candidate=apply_melody_edits(previous,result) if previous is not None else result
+                                write_score(candidate,target,r["seconds"],r["bpm"])
                             except (ValueError,KeyError,TypeError) as exc:
                                 feedback=str(exc)[:1200]
+                                # Only repair a structurally valid score whose sole
+                                # remaining objection is a repeated melodic motif.
+                                if candidate is not None and feedback.startswith("Melody continuity: Repeated same-pitch") and ";" not in feedback:
+                                    previous=candidate
+                                    (target.parent/"rejected_score.json").write_text(json.dumps(candidate))
+                                else:
+                                    previous=None
                                 print(f"Score rejected ({attempt}/3): {feedback}",file=f,flush=True)
                                 with LOCK:STATE.update(phase="composition rejected; revising",revisionFeedback=feedback)
                                 if attempt==3:raise RuntimeError("Composition rejected after 3 attempts: "+feedback) from exc
