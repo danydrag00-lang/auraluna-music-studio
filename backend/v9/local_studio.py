@@ -141,6 +141,10 @@ def validate_master_plan(plan,spans):
         start+=span
     return plan
 
+def master_planning_timeout(attempt,passage_count):
+    """Bound the planning call, allowing more time for longer works and one retry."""
+    return min(900,420+30*passage_count+240*(attempt-1))
+
 def prepare_master_plan(target,r,prompt,spans,history,log_stream):
     """Use the authenticated subscription CLI to plan, before requesting notes."""
     global PROCESS
@@ -168,25 +172,37 @@ def prepare_master_plan(target,r,prompt,spans,history,log_stream):
     fields["passages"]={"type":"array","items":{"type":"object","properties":passage_fields,"required":list(passage_fields),"additionalProperties":False}}
     schema={"type":"object","properties":fields,"required":list(fields),"additionalProperties":False}
     boundaries=[{"start":sum(spans[:i]),"end":sum(spans[:i+1])} for i in range(len(spans))]
+    feedback=""
     for attempt in range(1,3):
+        timeout=master_planning_timeout(attempt,len(spans))
+        with LOCK:
+            if STATE["state"]=="STOPPING":raise RuntimeError("Planning cancelled")
+            STATE.update(phase="planning complete musical work" if attempt==1 else "retrying master musical plan",planAttempt=attempt,planAttempts=2,planTimeout=timeout)
+        print(f"Master planning attempt {attempt}/2; {len(spans)} passages; timeout {timeout}s",file=log_stream,flush=True)
         with tempfile.TemporaryDirectory(prefix="auraluna-plan-") as scratch:
             work=Path(scratch)
             cmd,env=codex_command(prompt,min(300,r["seconds"]),r["bpm"],work)
             (work/"schema.json").write_text(json.dumps(schema))
+            # Planning is a compact outline, not note-level composition.
+            # Do not change the reasoning configuration of the note composer.
+            cmd[-1:-1]=["-c",'model_reasoning_effort="low"']
             cmd[-1]=f"""Act as an experienced acoustic piano composer. Create the MASTER MUSICAL PLAN before any individual notes are generated. Return only the structured plan, no MIDI events, tools or commands.
 Original solo Steinway wind-down piano, total {r['seconds']} seconds, {r['bpm']} BPM. Binding reference: lyrical upper melody, gentle common-tone harmonies, 60–72 melody register, 36–48 bass, pp–mp, soft opening, natural phrase breathing, no strong climaxes or repetitive chord loops. User preference: {prompt}
 Initial creative direction: {direction}
 Established context from older checkpoints, if any: {inherited}
 Plan one evolving musical identity, a recognisable original theme described as contour and rhythm (not copied music), tonal centre and harmonic vocabulary, long-range harmonic journey, register, rhythm, expression, dynamics and natural final release.
-Create one entry for every exact time window: {json.dumps(boundaries)}. These are composition checkpoints, NOT independent songs. Give each entry a distinct musical function, harmonic path, motif development, touch and texture, and explicit entry and exit transition. Link each exit to the following entry with compatible harmony and melody. Only the actual final passage may resolve and decay; no internal fade, restart or standalone cadence. Prefer a long lyrical thought over a series of unrelated chords. Preserve a soothing sound throughout. Keep each text field concise and specific (under 1200 characters)."""
+Create one entry for every exact time window: {json.dumps(boundaries)}. These are composition checkpoints, NOT independent songs. Give each entry a distinct musical function, harmonic path, motif development, touch and texture, and explicit entry and exit transition. Link each exit to the following entry with compatible harmony and melody. Only the actual final passage may resolve and decay; no internal fade, restart or standalone cadence. Prefer a long lyrical thought over a series of unrelated chords. Preserve a soothing sound throughout. Use concise, concrete musical phrases, approximately 8–18 words per field; no explanation, no repeated descriptions, no note rows. Prior attempt feedback: {feedback or "none"}."""
             with LOCK:
                 if STATE["state"]=="STOPPING":raise RuntimeError("Planning cancelled")
                 PROCESS=subprocess.Popen(cmd,cwd=work,env=env,stdout=log_stream,stderr=subprocess.STDOUT,start_new_session=True)
                 proc=PROCESS
-            deadline=time.monotonic()+300
+            timed_out=False
+            deadline=time.monotonic()+timeout
             try:
                 while proc.poll() is None:
-                    if time.monotonic()>=deadline:raise RuntimeError("Master plan exceeded its bounded time limit; no paid API fallback")
+                    if time.monotonic()>=deadline:
+                        timed_out=True
+                        break
                     with LOCK:
                         if STATE["state"]=="STOPPING":raise RuntimeError("Planning cancelled")
                     time.sleep(.5)
@@ -203,11 +219,17 @@ Create one entry for every exact time window: {json.dumps(boundaries)}. These ar
                     PROCESS=None
             with LOCK:
                 if STATE["state"]=="STOPPING":raise RuntimeError("Planning cancelled")
+            if timed_out:
+                feedback="The previous planning call timed out. Return a minimal complete outline, not a detailed essay."
+                print(f"Master plan timed out ({attempt}/2)",file=log_stream,flush=True)
+                if attempt==1:continue
+                raise RuntimeError("Master plan timed out after 2 bounded attempts; no paid API fallback. Check the local Codex connection and production log.")
             if proc.returncode or not (work/"score.json").is_file():
-                raise RuntimeError("Codex master planning failed; see production log; no paid API fallback")
+                raise RuntimeError("Codex master planning failed; see production log for authentication, allowance or CLI errors; no paid API fallback")
             try:
                 plan=validate_master_plan(json.loads((work/"score.json").read_text()),spans)
             except (ValueError,TypeError) as exc:
+                feedback=str(exc)
                 print(f"Master plan rejected ({attempt}/2): {exc}",file=log_stream,flush=True)
                 if attempt==2:raise
                 continue
@@ -215,6 +237,8 @@ Create one entry for every exact time window: {json.dumps(boundaries)}. These ar
             tmp.write_text(json.dumps(plan,ensure_ascii=False,indent=2))
             os.replace(tmp,plan_path)
             print(f"Master plan accepted: {len(spans)} linked passages covering {r['seconds']} seconds",file=log_stream,flush=True)
+            with LOCK:
+                for key in ("planAttempt","planAttempts","planTimeout"):STATE.pop(key,None)
             return plan
 
 def master_passage_direction(plan,index):
