@@ -882,6 +882,13 @@ for v in range(1,a.variations+1):
     if continuous_subscription:
         quality["continuous_acoustic_render"]=json.loads((folder/"continuous_dry.json").read_text())
         quality["continuous_composition"]=json.loads((job/"composition_report.json").read_text())
+        print("Quality verification: decoded reference comparison",flush=True)
+        try:
+            from reference_audio import compare
+            quality["reference_comparison"]=compare(temp)
+        except (OSError,ValueError,RuntimeError,subprocess.CalledProcessError) as exc:
+            quality["reference_comparison"]={"status":"failed","reason":str(exc),"artistic_approval":False}
+            failures.append("decoded reference comparison failed")
     if a.engine=="trained" and a.preset=="deep_sleep":
         from sleep_audio_review import inspect as inspect_sleep_audio
         sleep_review=inspect_sleep_audio(temp,SR)
