@@ -827,7 +827,7 @@ for v in range(1,a.variations+1):
             for repair in range(8):
                 audit=review_sleep_master(temp,SR)
                 rises=[e for e in audit["events"] if e["type"]=="abrupt_level_rise"]
-                if not rises and loud_min<=out_lufs<=loud_max and tp<=true_peak_limit:break
+                if not rises and loud_min<=out_lufs<=loud_max and tp<=true_peak_limit and (not calm_opening or opening_review(temp)["status"]=="passed"):break
                 for e in rises[:64]:
                     t=float(e["seconds"]);cut=min(12.,max(3.,float(e["change_db"])-9.))
                     # The flag denotes the start of the louder one-second block.
@@ -869,7 +869,50 @@ for v in range(1,a.variations+1):
                 after=review_sleep_master(temp,SR)
                 local_repairs.append({"attempt":repair+1,"before_rises":rises,"after_events":after["events"],"lufs":out_lufs,"peak_dbtp":tp,"range_lu":out_range})
                 print(f"Local sleep repair {repair+1}: {out_lufs:.1f} LUFS, {len(after['events'])} flags",flush=True)
-                if not after["events"] and loud_min<=out_lufs<=loud_max and tp<=true_peak_limit and out_range<=8:
+                if not after["events"] and loud_min<=out_lufs<=loud_max and tp<=true_peak_limit and out_range<=8 and (not calm_opening or opening_review(temp)["status"]=="passed"):
+                    accepted=True
+                    break
+        # Joint recovery: measure the corrected lossless signal BEFORE global gain,
+        # then check the actual encoded opening and loudness together.
+        if reference_master and calm_opening and not accepted:
+            for joint_attempt in range(5):
+                opening=opening_review(temp)
+                if opening["status"]=="passed" and loud_min<=out_lufs<=loud_max and tp<=true_peak_limit and out_range<=8:
+                    audit=review_sleep_master(temp,SR)
+                    if not audit["events"]:
+                        accepted=True
+                        break
+                for event in opening.get("peak_note_events",[]):
+                    t=event["seconds"]
+                    opening_peak_envelopes[t]=min(18.,opening_peak_envelopes.get(t,0.)+event["attenuation_db"])
+                if opening["relative_to_body_peak_db"]>6:
+                    opening_correction_db=min(18.,opening_correction_db+max(1.,opening["relative_to_body_peak_db"]-5.))
+                if tp>true_peak_limit:
+                    codec_padding_db=encoded_peak_padding(codec_padding_db,tp,true_peak_limit)
+                hold=min(5.,a.seconds*.2);tail=min(12.,a.seconds*.45)
+                intro=f"volume='pow(10,-{opening_correction_db:.3f}*max(0,min(1,({tail:.3f}-t)/{max(.1,tail-hold):.3f}))/20)':eval=frame"
+                # Mild compression, then local opening correction; measure both.
+                parts=["acompressor=threshold=0.04:ratio=1.5:attack=45:release=1200:knee=4:detection=rms:link=maximum",intro]
+                if opening_peak_envelopes:parts.append(opening_peak_filter(opening_peak_envelopes))
+                base=",".join(parts)
+                adjusted_lufs,adjusted_peak,_=measure_audio(intermediate,base)
+                gain=min(24.,pre_peak-adjusted_peak+8.,target_lufs-adjusted_lufs+codec_padding_db)
+                for gain_attempt in range(3):
+                    filters=base+","+master_filter_tail(gain,pre_peak,codec_padding_db)
+                    run(["ffmpeg","-y","-loglevel","error","-i",str(intermediate),"-af",filters,*codec,str(temp)],folder/"export.log")
+                    out_lufs,tp,out_range=measure_audio(temp)
+                    if tp>true_peak_limit:
+                        codec_padding_db=encoded_peak_padding(codec_padding_db,tp,true_peak_limit)
+                    elif not loud_min<=out_lufs<=loud_max and gain_attempt<2:
+                        next_gain=min(24.,pre_peak-adjusted_peak+8.,gain+max(-3.,min(3.,target_lufs-out_lufs)))
+                        if abs(next_gain-gain)<.1:break
+                        gain=next_gain
+                    else:break
+                opening=opening_review(temp)
+                audit=review_sleep_master(temp,SR)
+                local_repairs.append({"joint_attempt":joint_attempt+1,"opening":opening["status"],"lufs":out_lufs,"peak_dbtp":tp,"range_lu":out_range,"after_events":audit["events"]})
+                print(f"Joint mastering repair {joint_attempt+1}: {out_lufs:.1f} LUFS, {tp:.1f} dBTP, opening {opening['status']}",flush=True)
+                if opening["status"]=="passed" and loud_min<=out_lufs<=loud_max and tp<=true_peak_limit and out_range<=8 and not audit["events"]:
                     accepted=True
                     break
         if tp>true_peak_limit:raise RuntimeError(f"Encoded audio exceeds true-peak ceiling after bounded post-limiter retries: {tp:.1f} dBTP (limit {true_peak_limit:.1f}); lossless source retained")
