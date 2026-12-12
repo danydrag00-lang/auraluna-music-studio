@@ -4,6 +4,45 @@ from producer_brain import shape_sleep, evaluate
 from request import normalize, command
 
 class Regression(unittest.TestCase):
+    def test_master_planning_timeout_retries_and_saves(self):
+        import io,json,tempfile
+        from pathlib import Path
+        from unittest.mock import Mock,patch
+        import local_studio as studio
+        self.assertGreater(studio.master_planning_timeout(1,12),studio.master_planning_timeout(1,1))
+        self.assertGreater(studio.master_planning_timeout(2,1),studio.master_planning_timeout(1,1))
+        self.assertLessEqual(studio.master_planning_timeout(2,12),900)
+        plan={key:"Test musical direction" for key in studio.MASTER_PLAN_FIELDS}
+        plan["passages"]=[dict({key:"Test passage direction" for key in studio.PASSAGE_FIELDS},start=0,end=300)]
+        slow=Mock(pid=1001)
+        slow.poll.return_value=None
+        ready=Mock(pid=1002,returncode=0)
+        ready.poll.return_value=0
+        calls=[]
+        def fake_popen(cmd,cwd,**kwargs):
+            calls.append(cmd)
+            if len(calls)==1:return slow
+            (Path(cwd)/"score.json").write_text(json.dumps(plan))
+            return ready
+        with tempfile.TemporaryDirectory() as temp:
+            target=Path(temp)/"chatgpt_score.mid"
+            log=io.StringIO()
+            with patch.object(studio,"STATE",{"state":"RUNNING"}), \
+                 patch("subscription_composer.codex_command",side_effect=lambda *a,**k:(["codex","exec","placeholder"],{})), \
+                 patch.object(studio.subprocess,"Popen",side_effect=fake_popen), \
+                 patch.object(studio.time,"monotonic",side_effect=[0,10000,0]), \
+                 patch.object(studio.os,"killpg") as kill:
+                actual=studio.prepare_master_plan(target,{"job":"test","seconds":300,"bpm":60},"soft piano", [300],[],log)
+                self.assertEqual(actual,plan)
+                self.assertEqual(len(calls),2)
+                self.assertIn('model_reasoning_effort="low"',calls[0])
+                kill.assert_called_once()
+                self.assertIn("timed out (1/2)",log.getvalue())
+                self.assertIn("Master plan accepted",log.getvalue())
+                self.assertEqual(json.loads((target.parent/"master_plan.json").read_text()),plan)
+                self.assertEqual(studio.prepare_master_plan(target,{"job":"test","seconds":300,"bpm":60},"soft piano",[300],[],log),plan)
+                self.assertEqual(len(calls),2)
+
     def test_subscription_motif_policy(self):
         from subscription_composer import mechanical_motif_repeats
         def line(pitches,spacing=1.0):
