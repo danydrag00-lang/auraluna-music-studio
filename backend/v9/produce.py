@@ -105,7 +105,7 @@ def seed_for(*parts):return int(hashlib.sha256(":".join(map(str,(creative_seed,*
 if not job_id.isalnum():p.error("Job ID must be alphanumeric")
 job=ROOT/"jobs"/job_id; job.mkdir(parents=True,exist_ok=True)
 manifest=job/"job.json"
-config={"quality_revision":62,"mastering":a.mastering,"seed_variation":a.seed_variation,"seed":creative_seed,"aac_mode":a.aac_mode,"tuning":a.tuning,"nature_layers":a.nature_layers,"composition":a.composition,"engine":a.engine,"preset":a.preset,"seconds":a.seconds,"format":a.format,"variations":a.variations}
+config={"quality_revision":63,"mastering":a.mastering,"seed_variation":a.seed_variation,"seed":creative_seed,"aac_mode":a.aac_mode,"tuning":a.tuning,"nature_layers":a.nature_layers,"composition":a.composition,"engine":a.engine,"preset":a.preset,"seconds":a.seconds,"format":a.format,"variations":a.variations}
 if a.bpm is not None:config['bpm']=a.bpm
 external_score=job/"chatgpt_score.mid" if os.environ.get("AURALUNA_CHATGPT_SCORE")=="1" else None
 if external_score is not None:
@@ -657,7 +657,10 @@ for v in range(1,a.variations+1):
             if not len(x):return
             ix=np.arange(pos,pos+len(x))
             backgrounds={name:loop[ix%len(loop)]*(10**(layers[name]/20)/layer_scale) for name,loop in loops.items()}
-            if auto_nature:backgrounds=nature_mixer.mix(x,backgrounds)
+            if auto_nature:
+                # Retain the ambience reference level when applying the quiet piano stem trim.
+                reference_music=x/10**(-6/20) if stable_sleep_piano else x
+                backgrounds=nature_mixer.mix(reference_music,backgrounds)
             for name,contribution in backgrounds.items():
                 if name in nature_writers:nature_writers[name].write(contribution)
                 x+=contribution
