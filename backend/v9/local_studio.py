@@ -352,6 +352,48 @@ def _recover_job(r,prompt="",profile=None,resume=0):
                 STATE.update(state="CANCELLED",finished=time.monotonic(),phase="cancelled")
                 return
 
+def prepare_shorts_hook(target,r,prompt,history,log_stream):
+    """One compact batch, checkpointed before developing a full score."""
+    global PROCESS
+    from subscription_composer import codex_command,creative_direction
+    from shorts_selection import choose_hooks
+    import signal
+    checkpoint=target.parent/"shorts_hook.json"
+    if checkpoint.exists():return json.loads(checkpoint.read_text())
+    with tempfile.TemporaryDirectory(prefix="auraluna-hooks-") as scratch:
+        work=Path(scratch)
+        cmd,env=codex_command(prompt,5,r["bpm"],work)
+        schema=json.loads((work/"schema.json").read_text())
+        (work/"schema.json").write_text(json.dumps({"type":"object","properties":{"candidates":{"type":"array","items":schema,"minItems":10,"maxItems":10}},"required":["candidates"],"additionalProperties":False}))
+        cmd[-1:-1]=["-c",'model_reasoning_effort="low"']
+        cmd[-1]=f"""Return exactly ten independently composed original solo piano lead hooks, each 4–8 notes, lasting 2–5 seconds with first attack within 0.6 seconds. Each has a different interval contour and expressive rhythm, not transpositions. MIDI pitch 60–72, velocity 22–45, start/end seconds within 0–5. No overlapping lead notes or leaps over seven semitones. No accompaniment yet. Musical request: {prompt}. {creative_direction(r["job"],1,history)}. Return only schema data; no tools."""
+        with LOCK:
+            if STATE["state"]=="STOPPING":raise RuntimeError("Hook generation cancelled")
+            STATE.update(phase="generating ten compact melodic hooks",progress=4)
+            PROCESS=subprocess.Popen(cmd,cwd=work,env=env,stdout=log_stream,stderr=subprocess.STDOUT,start_new_session=True)
+            proc=PROCESS
+        deadline=time.monotonic()+120
+        try:
+            while proc.poll() is None:
+                with LOCK:
+                    if STATE["state"]=="STOPPING":raise RuntimeError("Hook generation cancelled")
+                if time.monotonic()>=deadline:raise RuntimeError("Shorts hook generation time limit exceeded")
+                time.sleep(.25)
+            if proc.returncode:raise RuntimeError("Shorts hook composer exited; inspect local log")
+            result=choose_hooks(json.loads((work/"score.json").read_text())["candidates"])
+            tmp=checkpoint.with_suffix(".tmp");tmp.write_text(json.dumps(result,indent=2));os.replace(tmp,checkpoint)
+            return result
+        finally:
+            if proc.poll() is None:
+                try:os.killpg(proc.pid,signal.SIGTERM)
+                except ProcessLookupError:pass
+                try:proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    try:os.killpg(proc.pid,signal.SIGKILL)
+                    except ProcessLookupError:pass
+                    proc.wait(timeout=5)
+            with LOCK:PROCESS=None
+
 def run_job(r,prompt="",profile=None,resume=0):
     global PROCESS
     try:
@@ -374,7 +416,11 @@ def run_job(r,prompt="",profile=None,resume=0):
                     history=recent_melodies(target)
                     print(f"Musical identity: comparing against {len(history)} earlier local scores",file=f,flush=True)
                     spans=[min(300,r["seconds"]-i) for i in range(0,r["seconds"],300)]
-                    plan=prepare_master_plan(target,r,prompt,spans,history,f)
+                    short_mode=r.get("creation_mode")=="short"
+                    hook=prepare_shorts_hook(target,r,prompt,history,f) if short_mode else None
+                    plan=None if short_mode else prepare_master_plan(target,r,prompt,spans,history,f)
+                    if hook:
+                        with LOCK:STATE.update(shortsSelection={"evaluated":hook["requested"],"eligible":hook["eligible"],"winner":hook["winner"]},phase="developing selected melodic hook",progress=15)
                     accepted_parts=[]
                     for index,span in enumerate(spans):
                         part=target if len(spans)==1 else target.parent/f"continuation_{index:03d}.mid"
@@ -395,16 +441,9 @@ def run_job(r,prompt="",profile=None,resume=0):
                                 STATE.update(phase="checking ChatGPT login",composeAttempt=attempt,composeAttempts=3,progress=3)
                             with tempfile.TemporaryDirectory(prefix="auraluna-compose-") as scratch:
                                 work=Path(scratch)
-                                direction=master_passage_direction(plan,index)+"\n"+context
+                                direction=("Develop one complete original short from the selected lead hook. Preserve its first pitches and attack times, then develop related phrases with natural harmony, gentle accompaniment and a natural ending. Selected hook: "+json.dumps(hook["winner"]["notes"]) if short_mode else master_passage_direction(plan,index)+"\n"+context)
                                 if r.get("creation_mode")=="short":direction+="\nStandalone original Shorts music: present a quiet distinctive melody immediately, develop a compact musical phrase within the selected duration, and finish with natural decay. Do not make an excerpt or loop. Preserve the selected reference style and its safety/quality limits."
                                 cmd,env=codex_command(prompt+"\n"+direction,span,r["bpm"],work,feedback=feedback,previous=previous)
-                                short_batch=r.get("creation_mode")=="short"
-                                if short_batch:
-                                    cmd,env=codex_command(prompt+"\n"+direction,span,r["bpm"],work)
-                                    schema=json.loads((work/"schema.json").read_text())
-                                    (work/"schema.json").write_text(json.dumps({"type":"object","properties":{"candidates":{"type":"array","items":schema,"minItems":10,"maxItems":10}},"required":["candidates"],"additionalProperties":False}))
-                                    cmd[-1]+="\nReturn exactly ten complete independently composed candidate scores in the candidates array. Each has a different original upper melody, contour, rhythm and harmonic direction, not just a transposition. Each covers the entire requested duration. Follow the selected sleep-piano technical limits. Do not return prose. Prior batch feedback: "+feedback
-
                                 with LOCK:
                                     if STATE["state"]=="STOPPING":
                                         STATE["state"]="CANCELLED";return
@@ -412,7 +451,7 @@ def run_job(r,prompt="",profile=None,resume=0):
                                     print(f"Subscription composition attempt {attempt}/3",file=f,flush=True)
                                     offset=log.stat().st_size
                                     PROCESS=subprocess.Popen(cmd,cwd=work,env=env,stdout=f,stderr=subprocess.STDOUT,start_new_session=True)
-                                deadline=time.monotonic()+(900 if short_batch else (300 if span<=60 else 600))
+                                deadline=time.monotonic()+(180 if short_mode else (300 if span<=60 else 600))
                                 try:
                                     while PROCESS.poll() is None:
                                         if time.monotonic()>=deadline:raise RuntimeError("Codex composition exceeded its bounded time limit; no API fallback")
@@ -446,14 +485,11 @@ def run_job(r,prompt="",profile=None,resume=0):
                                 candidate=None
                                 try:
                                     result=json.loads((work/"score.json").read_text())
-                                    if short_batch:
-                                        from shorts_selection import select_candidates
-                                        selection=select_candidates(result["candidates"],part,span,r["bpm"],history)
-                                        with LOCK:STATE.update(shortsSelection={"evaluated":selection["evaluated"],"eligible":selection["eligible"],"winner":selection["winner"]})
-                                        print("SHORTS SELECTION: "+json.dumps({"evaluated":selection["evaluated"],"eligible":selection["eligible"],"winner":selection["winner"]}),file=f,flush=True)
-                                    else:
-                                        candidate=apply_melody_edits(previous,result) if previous is not None else result
-                                        write_score(candidate,part,span,r["bpm"],history=history if not accepted_parts else None)
+                                    candidate=apply_melody_edits(previous,result) if previous is not None else result
+                                    if short_mode:
+                                        from shorts_selection import verify_hook_development
+                                        verify_hook_development(candidate,hook["winner"])
+                                    write_score(candidate,part,span,r["bpm"],history=history if not accepted_parts else None)
                                     if accepted_parts:validate_continuation(part,accepted_parts[-1],300)
                                 except (ValueError,KeyError,TypeError) as exc:
                                     if part.exists():part.unlink()
