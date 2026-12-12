@@ -15,7 +15,7 @@ def codex_command(prompt,seconds,bpm,work,feedback="",previous=None):
     if previous is not None:
         schema={"type":"object","properties":{"edits":{"type":"array","items":{"type":"object","properties":{"index":{"type":"integer"},"pitch":{"type":"integer"}},"required":["index","pitch"],"additionalProperties":False}}},"required":["edits"],"additionalProperties":False}
     (work/"schema.json").write_text(json.dumps(schema))
-    brief=f"""Compose original solo acoustic piano JSON note data only. Binding reference profile: wind-down piano, from Designing Instrumental Piano Music for Deep Sleep sections 5–8 and Designing Music for Deep Sleep sections 4–6 (2026-12-11). Duration {seconds} seconds; tempo {bpm} BPM (56–64). Plan harmony and two independent hands before emitting notes. Target 1–2 distinct onset groups per second, never above 2 on average, with varied spacing and no clear beat accents. Keep the background melody in MIDI 60–72 (C4–C5), phrase range about a sixth, legato only, no staccato, ornaments, accents or sudden register changes. Bass MIDI 36–48 (C2–C3), single notes or open fifths; no close simultaneous intervals below C3. Inner voice may sit between bass and melody. Keep pp–mp with narrow velocity differences, bass softer, no climaxes or long crescendos. One chord per 2–4 bars (8–16 beats), diatonic/modal/pentatonic, open fifths/add2/6/9; avoid dense low chords or strong V–I closure. Strictly no same-pitch melody sequence of 4–8 notes occurring twice, even with different rhythm. Change pitches on every return; avoid a foreground tune that can be hummed. Prefer gradually evolving broken-chord texture and moving inner voice. Aim for 2–4 seconds true silence per minute, distributed naturally; do not fill gaps with pads. Start within 1 second, final note ends within 5 seconds of duration, leave harmony suspended or open and let the sound decay. No abrupt loudness or texture changes. MIDI pitches and velocities integers, start/end absolute seconds, velocities 25–48. Before returning, mentally check each upper onset sequence against all earlier 4-note sequences, including overlapping ones, and revise duplicates. No tools, shell commands, file changes or network calls. Return schema data only. User musical preferences subordinate to binding reference: {prompt}"""
+    brief=f"""Compose original solo acoustic piano JSON note data only. Binding reference profile: wind-down piano, from Designing Instrumental Piano Music for Deep Sleep sections 5–8 and Designing Music for Deep Sleep sections 4–6 (2026-12-11). Duration {seconds} seconds; tempo {bpm} BPM (56–64). Plan harmony and two independent hands before emitting notes. Target 1–2 distinct onset groups per second, never above 2 on average, with varied spacing and no clear beat accents. Keep the background melody in MIDI 60–72 (C4–C5), phrase range about a sixth, legato only, no staccato, ornaments, accents or sudden register changes. Bass MIDI 36–48 (C2–C3), single notes or open fifths; no close simultaneous intervals below C3. Inner voice may sit between bass and melody. Keep pp–mp with narrow velocity differences, bass softer, no climaxes or long crescendos. One chord per 2–4 bars (8–16 beats), diatonic/modal/pentatonic, open fifths/add2/6/9; avoid dense low chords or strong V–I closure. Strictly no same-pitch melody sequence of 4–8 notes occurring twice, even with different rhythm. Change pitches on every return; avoid a foreground tune that can be hummed. Prefer gradually evolving broken-chord texture and moving inner voice. Aim for 2–4 seconds true silence per minute, distributed naturally; do not fill gaps with pads. Start within 1 second, final note ends within 5 seconds of duration, leave harmony suspended or open and let the sound decay. No abrupt loudness or texture changes. MIDI pitches and velocities integers, start/end absolute seconds, velocities 25–48. For re-struck keys release the first note at least 10 ms before the next attack; different keys may overlap for legato. Before returning, mentally check each upper onset sequence against all earlier 4-note sequences, including overlapping ones, and revise duplicates. No tools, shell commands, file changes or network calls. Return schema data only. User musical preferences subordinate to binding reference: {prompt}"""
     if previous is not None:
         brief=f"""You are revising an original piano score, not composing a replacement. The complete indexed note data follows. Only edit upper melody pitches at the later occurrences of the flagged repeated motifs. Preserve bass, note timing, velocities and all unaffected notes. Choose consonant pitches consistent with the simultaneously sounding harmony and neighbouring melody; no octave shifts, no new notes, no deletions. Check the entire resulting upper line for duplicate 4–8 note sequences and connected leaps. Return only JSON edits, each index referring to its zero-based original note row. Use as few edits as possible, maximum eight. Reference rules remain binding. Rejection: {feedback}
 Original score: {json.dumps(previous["notes"],separators=(",",":"))}"""
@@ -81,19 +81,40 @@ def review_continuity(notes):
     if muddy:concerns.append("Close overlapping bass intervals below C3 at "+str(muddy[:8]))
     return concerns
 
+def resolve_key_releases(notes,bpm):
+    """Release a key just before its next attack; do not change pitches or attacks.
+    Reject simultaneous duplicate attacks and impossibly short re-strikes.
+    Leave overlapping *different* keys untouched to preserve legato."""
+    previous={}
+    corrected=0
+    # Leave at least two MIDI ticks between release and re-strike.
+    gap=max(.005,2*60/(bpm*480))
+    for note in sorted(notes,key=lambda n:(n.start,n.pitch)):
+        prior=previous.get(note.pitch)
+        if prior is not None:
+            if note.start-prior.start<.04:
+                raise ValueError(f"Simultaneous or excessively rapid repeated key {note.pitch} at {note.start:.3f}s")
+            if prior.end>note.start-gap:
+                release=note.start-gap
+                if release-prior.start<.03:
+                    raise ValueError(f"Unplayable same-key re-strike {note.pitch} at {note.start:.3f}s")
+                prior.end=release
+                corrected+=1
+        previous[note.pitch]=note
+    return corrected
+
 def write_score(data,path,seconds,bpm):
     import pretty_midi as pm
     rows=data["notes"]
     if not isinstance(rows,list) or not 1<=len(rows)<=seconds*3.5:raise ValueError("Invalid composition note count")
     midi=pm.PrettyMIDI(initial_tempo=bpm,resolution=480)
     track=pm.Instrument(0)
-    last={}
     for row in sorted(rows,key=lambda r:(r["start"],r["pitch"])):
         p,v,t,e=(row[k] for k in ("pitch","velocity","start","end"))
         if type(p)!=int or type(v)!=int or not 36<=p<=72 or not 22<=v<=55 or not all(math.isfinite(x) for x in (t,e)) or not 0<=t<e<=seconds:raise ValueError("Composition note outside reference limits")
-        if p in last and last[p]>t+.001:raise ValueError("Overlapping same piano key in composed score")
-        last[p]=e
         track.notes.append(pm.Note(v,p,t,e))
+    corrected=resolve_key_releases(track.notes,bpm)
+    if corrected:print(f"PIANO PERFORMANCE: corrected {corrected} overlapping key releases",flush=True)
     if min(n.start for n in track.notes)>1.5 or max(n.end for n in track.notes)<seconds-5:raise ValueError("Composition does not cover requested duration")
     groups=[]
     for n in sorted(track.notes,key=lambda n:n.start):
