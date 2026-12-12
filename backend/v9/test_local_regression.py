@@ -13,8 +13,9 @@ class Regression(unittest.TestCase):
         self.assertIsNone(studio.recovery_diagnosis("Codex usage limit"))
         self.assertIsNotNone(studio.recovery_diagnosis("Composition rejected after 3 attempts"))
         self.assertIsNotNone(studio.recovery_diagnosis("Encoded audio exceeds true-peak ceiling"))
+        self.assertIsNotNone(studio.recovery_diagnosis("opening peak exceeds calm introduction limit; master loudness outside delivery tolerance"))
         request={"job":"samejob"}
-        for outcome,expected in (("COMPLETE",2),("FAILED",3),("CANCELLED",1)):
+        for outcome,expected in (("COMPLETE",2),("FAILED",4),("CANCELLED",1)):
             calls=[]
             state={"job":"samejob","state":"RUNNING","workerActive":True}
             def fake_run(r,prompt,profile,resume):
