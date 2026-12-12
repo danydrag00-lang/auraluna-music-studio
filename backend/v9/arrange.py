@@ -446,7 +446,7 @@ def clean_track(x,name):
         denoise=os.environ.get("AURALUNA_SLEEP_DENOISE","auto")
         if denoise in ("gentle","auto"):x,restoration=restore_noise(x,gentle=True)
         else:restoration={"status":"bypassed_dry_piano_reference"}
-    elif name not in ("bansuri","singing_bowls"):x,restoration=restore_noise(x)
+    elif os.environ.get("AURALUNA_SLEEP_DENOISE","auto") in ("auto","gentle"):x,restoration=restore_noise(x,gentle=True)
     if dry_sleep_piano and name=="steinway_b" and (stable_sleep_piano or os.environ.get("AURALUNA_CHATGPT_SCORE")=="1"):
         # Warm reference timbre: measured recording has ~99.46% spectral
         # power below 1 kHz. Start with conservative shaping rather than
@@ -565,7 +565,7 @@ def clean_track(x,name):
 def soften_transients(x,name):
     # Linked, gently smoothed gain reduction only on excessive local peaks.
     # Preserve sample timbre; never synthesise missing acoustic material.
-    if a.mood not in ("luxury_spa","deep_sleep","meditation"):return x
+    if os.environ.get("AURALUNA_ACOUSTIC_ENHANCER","auto")!="auto" and a.mood not in ("luxury_spa","deep_sleep","meditation"):return x
     step=SR//100
     count=(len(x)+step-1)//step
     peaks=np.array([np.max(np.abs(x[i*step:min(len(x),(i+1)*step)])) for i in range(count)])
@@ -653,7 +653,7 @@ for name,ns in parts.items():
         x=render(os.environ["AURALUNA_ACOUSTIC_V2"],{"nylon_guitar":"meta_nylon_guitar","upright_piano":"meta_piano","steel_guitar":"meta_steel_guitar"}[name],ns,frames,rng,soft=a.mood!="study_focus")
     else:x=felt(ns) if name=="felt_piano" else acoustic(name,ns) if name in ("flute","cello") else font_render(name,ns)
     x=clean_track(x,name)
-    polish=stable_sleep_piano and name=="steinway_b" and os.environ.get("AURALUNA_ACOUSTIC_ENHANCER","auto")=="auto"
+    polish=os.environ.get("AURALUNA_ACOUSTIC_ENHANCER","auto")=="auto"
     if polish:x=soften_transients(x,name)
     piano_trim=-6.0 if stable_sleep_piano and name=="steinway_b" else 0.0
     x=balance(x,levels[name])*10**((gains.get(name,0)+piano_trim)/20)
