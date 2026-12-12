@@ -67,10 +67,12 @@ manifest=job/"job.json"
 config={"quality_revision":61,"mastering":a.mastering,"seed_variation":a.seed_variation,"seed":creative_seed,"aac_mode":a.aac_mode,"tuning":a.tuning,"nature_layers":a.nature_layers,"composition":a.composition,"engine":a.engine,"preset":a.preset,"seconds":a.seconds,"format":a.format,"variations":a.variations}
 if a.bpm is not None:config['bpm']=a.bpm
 external_score=job/"chatgpt_score.mid" if os.environ.get("AURALUNA_CHATGPT_SCORE")=="1" else None
+continuous_subscription=os.environ.get("AURALUNA_CONTINUOUS_SUBSCRIPTION")=="1"
+if continuous_subscription and external_score is None:p.error("Continuous subscription rendering requires the completed master score")
 if external_score is not None:
     if a.engine!="trained" or a.instruments!="steinway_b" or a.preset!="deep_sleep" or not external_score.is_file():
         p.error("ChatGPT score requires a local uploaded solo piano score")
-    config["composition_source"]="imported_chatgpt_midi"
+    config["composition_source"]="continuous_subscription" if continuous_subscription else "imported_chatgpt_midi"
     config["score_sha256"]=hashlib.sha256(external_score.read_bytes()).hexdigest()
 if a.engine=='trained' and a.preset=='deep_sleep':
     config['sleep_effects']={k:os.environ.get('AURALUNA_SLEEP_'+k.upper(),default) for k,default in [('touch','expressive'),('denoise','off'),('reverb','off')]}
@@ -233,10 +235,16 @@ for v in range(1,a.variations+1):
     folder=job/f"variation_{v}";folder.mkdir(exist_ok=True)
     if (folder/"completed.json").exists() and (folder/("music."+a.format)).exists():continue
     shared_score=None
+    continuous_pcm=None
     if external_score is not None:
         import pretty_midi
         shared_score=pretty_midi.PrettyMIDI(str(external_score))
         print("Rendering supplied ChatGPT score; no neural composition or paid API",flush=True)
+        if continuous_subscription:
+            from continuous_render import prepare
+            if os.environ.get("AURALUNA_SLEEP_REVERB","off")!="off" or os.environ.get("AURALUNA_SLEEP_DENOISE","off")!="off":
+                raise RuntimeError("Continuous subscription currently supports natural dry acoustic rendering only")
+            continuous_pcm=prepare(shared_score,external_score,folder,a.seconds,os.environ["AURALUNA_EXPANSION"],os.environ.get("AURALUNA_SLEEP_TOUCH","gentle"))
     elif a.engine=="trained" and a.preset=="deep_sleep" and instruments=="steinway_b" and a.seconds>120 and os.environ.get("AURALUNA_LOCAL_REUSE")=="1":
         from continuous_score import build_master
         shared_score=build_master(folder,a.seconds,112,{"programs":[0],"bpm":a.bpm or 60,"mood":"deep_sleep"},HERE/"skytnt_provider.py",lambda i,j:seed_for(musical_v,i,j,"continuous")%2**31)
@@ -265,7 +273,7 @@ for v in range(1,a.variations+1):
             env.pop("AURALUNA_MASTER_SCORE_WINDOW",None)
             if shared_score is not None:env["AURALUNA_MASTER_SCORE_WINDOW"]="1"
             local_long=a.engine=="trained" and a.seconds>120 and os.environ.get("AURALUNA_LOCAL_REUSE")=="1"
-            relaxed_local=a.engine=="trained" and a.preset=="deep_sleep" and instruments=="steinway_b" and os.environ.get("AURALUNA_LOCAL_REUSE")=="1"
+            relaxed_local=a.engine=="trained" and a.preset=="deep_sleep" and instruments=="steinway_b" and os.environ.get("AURALUNA_LOCAL_REUSE")=="1" and continuous_pcm is None
             max_attempts=4 if relaxed_local else (12 if a.engine=="trained" and a.seconds>120 else 3)
             retry_offset=max(0,int(os.environ.get("AURALUNA_RESUME_ATTEMPT","0")))*max_attempts
             for attempt in range(max_attempts):
@@ -317,7 +325,11 @@ for v in range(1,a.variations+1):
                         pianist_report=perform(pianist,midi,performed_midi,section_seconds,seed_for(musical_v,i,attempt,"pianist")%2**31)
                         midi=performed_midi
                         env["AURALUNA_PRESERVE_PIANO_EXPRESSION"]="1"
-                    run([sys.executable,str(HERE/"arrange.py"),"--root",str(isolated),"--midi",str(midi),"--mood",mood,"--seconds",str(section_seconds),"--instruments",instruments,"--nature","none","--section","--gains",json.dumps(gains)],folder/"arrange.log",env)
+                    if continuous_pcm is not None:
+                        from continuous_render import write_view
+                        write_view(continuous_pcm,midi,i*(section_seconds-4)*SR,section_seconds*SR)
+                    else:
+                        run([sys.executable,str(HERE/"arrange.py"),"--root",str(isolated),"--midi",str(midi),"--mood",mood,"--seconds",str(section_seconds),"--instruments",instruments,"--nature","none","--section","--gains",json.dumps(gains)],folder/"arrange.log",env)
                     ensemble=midi.parent/"ensemble"
                     section_report=json.loads((ensemble/"report.json").read_text())
                     expected=set(instruments.split(","))
@@ -354,7 +366,7 @@ for v in range(1,a.variations+1):
                         review["leading_activity_seconds"]=float(np.argmax(rms>max(float(np.max(rms))*.04,1e-8)))*.1
                         review["mains_band_fraction"]=float(spectrum[((hz>=45)&(hz<=65))].sum()/energy)
                         if mono_loss<-8:concerns.append("excessive stereo cancellation")
-                        if review["leading_activity_seconds"]>1.5:concerns.append("delayed acoustic onset")
+                        if review["leading_activity_seconds"]>1.5 and (continuous_pcm is None or i==0):concerns.append("delayed acoustic onset")
                     if mood=="deep_sleep":
                         if low_mid>.78 and len(expected)>1:concerns.append("congested register")
                         if high>.22:concerns.append("excessive upper-frequency energy")
@@ -867,6 +879,9 @@ for v in range(1,a.variations+1):
         quality["opening_audio_review"]["decoded_activity_onset_seconds"]=onset
         quality["opening_audio_review"]["first_minute_diagnostics"]={"seconds":len(decoded)/SR,"peak_dbfs":20*math.log10(max(float(np.max(np.abs(decoded))),1e-12)),"rms_dbfs":20*math.log10(max(float(np.sqrt(np.mean(decoded**2,dtype=np.float64))),1e-12)),"scope":"Decoded opening peak and RMS, not listening approval"}
         if onset is None or onset>2.0:failures.append("delayed decoded piano opening")
+    if continuous_subscription:
+        quality["continuous_acoustic_render"]=json.loads((folder/"continuous_dry.json").read_text())
+        quality["continuous_composition"]=json.loads((job/"composition_report.json").read_text())
     if a.engine=="trained" and a.preset=="deep_sleep":
         from sleep_audio_review import inspect as inspect_sleep_audio
         sleep_review=inspect_sleep_audio(temp,SR)
