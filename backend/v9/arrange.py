@@ -450,10 +450,14 @@ def clean_track(x,name):
         # power below 1 kHz. Start with conservative shaping rather than
         # force exact matching or erase natural acoustic overtones.
         x=sosfilt(butter(2,40,fs=SR,btype="highpass",output="sos"),x,axis=0)
-        brightness=sosfilt(butter(2,1000,fs=SR,btype="highpass",output="sos"),x,axis=0)
-        x=x-(1-10**(-5/20))*brightness
-        x=sosfilt(butter(2,4800,fs=SR,btype="lowpass",output="sos"),x,axis=0).astype(np.float32)
-        restoration["reference_tone"]={"highpass_hz":40,"upper_band_reduction_db":5,"upper_band_hz":1000,"lowpass_hz":4800,"scope":"Conservative starting EQ, not exact spectral match"}
+        # Preserve the acoustic harmonics; add body rather than over-darkening.
+        # Parallel low shelf using a first-order low-pass; unity at high frequencies.
+        warmth=sosfilt(butter(1,200,fs=SR,btype="lowpass",output="sos"),x,axis=0)
+        x=x+(10**(1.5/20)-1)*warmth
+        brightness=sosfilt(butter(2,[2000,4000],fs=SR,btype="bandpass",output="sos"),x,axis=0)
+        x=x-(1-10**(-2/20))*brightness
+        x=sosfilt(butter(2,5500,fs=SR,btype="lowpass",output="sos"),x,axis=0).astype(np.float32)
+        restoration["reference_tone"]={"highpass_hz":40,"low_shelf_approx_db":1.5,"low_shelf_hz":200,"attack_band_reduction_db":2,"attack_band_hz":[2000,4000],"lowpass_hz":5500,"scope":"Warm acoustic reference EQ; measured output comparison required"}
     band=sosfilt(butter(2,[200,500],fs=SR,btype="bandpass",output="sos"),x,axis=0)
     fraction=float(np.mean(band*band,dtype=np.float64))/max(float(np.mean(x*x,dtype=np.float64)),1e-12)
     cut=0.
