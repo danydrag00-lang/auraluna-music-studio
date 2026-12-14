@@ -957,5 +957,92 @@
     "search_term": "forest ambience",
     "reviewed": false,
     "bytes": 3180496
+  },
+  {
+    "title": "File:Wave (Gravity Sound).wav",
+    "creator": "Gravity Sound",
+    "source": "https://commons.wikimedia.org/wiki/File:Wave_(Gravity_Sound).wav",
+    "download": "https://upload.wikimedia.org/wikipedia/commons/4/4a/Wave_%28Gravity_Sound%29.wav?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original",
+    "license": "CC-BY-4.0",
+    "license_url": "https://creativecommons.org/licenses/by/4.0",
+    "evidence": {
+      "DateTime": {
+        "value": "2020-01-08 01:12:26",
+        "source": "mediawiki-metadata",
+        "hidden": ""
+      },
+      "ObjectName": {
+        "value": "Wave (Gravity Sound)",
+        "source": "mediawiki-metadata"
+      },
+      "CommonsMetadataExtension": {
+        "value": 1.2,
+        "source": "extension",
+        "hidden": ""
+      },
+      "Categories": {
+        "value": "Audio files by Gravity Sound",
+        "source": "commons-categories",
+        "hidden": ""
+      },
+      "Assessments": {
+        "value": "",
+        "source": "commons-categories",
+        "hidden": ""
+      },
+      "ImageDescription": {
+        "value": "\"<i>wave</i>\" by Gravity Sound",
+        "source": "commons-desc-page"
+      },
+      "Credit": {
+        "value": "<a rel=\"nofollow\" class=\"external autonumber\" href=\"https://drive.google.com/drive/u/0/folders/13bVEtdqLG8cwxCvZ1UEtRHWFwN3JbvQT\">[1]</a>",
+        "source": "commons-desc-page"
+      },
+      "Artist": {
+        "value": "<a rel=\"nofollow\" class=\"external text\" href=\"https://www.gravitysound.studio/\">Gravity Sound</a>",
+        "source": "commons-desc-page"
+      },
+      "Permission": {
+        "value": "<a rel=\"nofollow\" class=\"external autonumber\" href=\"https://www.reddit.com/r/Filmmakers/comments/efjmb1/ho_ho_ho_sharing_my_6gb_sound_library_for_free/\">[2]</a>, <a rel=\"nofollow\" class=\"external autonumber\" href=\"https://web.archive.org/web/20191228085637/https://www.reddit.com/r/Filmmakers/comments/efjmb1/ho_ho_ho_sharing_my_6gb_sound_library_for_free/\">[3]</a>, <a rel=\"nofollow\" class=\"external autonumber\" href=\"https://www.gravitysound.studio/free-music-sound-effects\">[4]</a>, <a rel=\"nofollow\" class=\"external autonumber\" href=\"https://web.archive.org/web/20191228085806/https://www.gravitysound.studio/free-music-sound-effects\">[5]</a>",
+        "source": "commons-desc-page",
+        "hidden": ""
+      },
+      "LicenseShortName": {
+        "value": "CC BY 4.0",
+        "source": "commons-desc-page",
+        "hidden": ""
+      },
+      "UsageTerms": {
+        "value": "Creative Commons Attribution 4.0",
+        "source": "commons-desc-page"
+      },
+      "AttributionRequired": {
+        "value": "true",
+        "source": "commons-desc-page",
+        "hidden": ""
+      },
+      "LicenseUrl": {
+        "value": "https://creativecommons.org/licenses/by/4.0",
+        "source": "commons-desc-page"
+      },
+      "Copyrighted": {
+        "value": "True",
+        "source": "commons-desc-page",
+        "hidden": ""
+      },
+      "Restrictions": {
+        "value": "",
+        "source": "commons-desc-page",
+        "hidden": ""
+      },
+      "License": {
+        "value": "cc-by-4.0",
+        "source": "commons-templates",
+        "hidden": ""
+      }
+    },
+    "search_term": "ocean waves",
+    "reviewed": false,
+    "bytes": 19758762
   }
 ]
